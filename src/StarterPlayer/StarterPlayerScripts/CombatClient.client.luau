@@ -5,6 +5,11 @@
 
 	O cliente só PEDE ações ao servidor (CombatAction) e MOSTRA o resultado
 	(CombatFeedback / CombatMove). Dano, estamina, cooldown e alvos são decididos no servidor.
+	Também anima as armas de todos os jogadores: pose parada de cada classe e golpes com
+	antecipação, impacto e recuperação (ajustes em GameConfig.WeaponVisuals).
+	Gancho de QA (só no Studio, atributo neste script):
+	  QA_SwingTimeScale = n   deixa a animação dos golpes n vezes mais lenta (o golpe em si não muda)
+	  QA_SwingPose = "Heavy@0.44"   segura o golpe pedido nesse instante (0 a 1), para ajustar poses
 	Controles: M1/X combo leve · M2/R/Y golpe pesado · F/B bloquear (segurar) e parry
 	           Q/Shift/R1 dash · E/A habilidade · L1 pular
 ]]
@@ -31,13 +36,16 @@ local moveRemote = remotes:WaitForChild("CombatMove") :: RemoteEvent
 
 ---------------------------------------------------------------- som, texto, tremor, hitstop
 
-local function playSound(name: string, parent: Instance?)
+local function playSound(name: string, parent: Instance?, speed: number?)
 	local bank = ReplicatedStorage:FindFirstChild("SoundBank")
 	local template = bank and bank:FindFirstChild(name)
 	if not template or not template:IsA("Sound") or template.SoundId == "" then
 		return
 	end
 	local s = template:Clone()
+	if speed then
+		s.PlaybackSpeed = speed
+	end
 	s.Parent = parent or SoundService
 	s:Play()
 	Debris:AddItem(s, math.max(s.TimeLength, 3) + 0.5)
@@ -129,40 +137,15 @@ local function hitstop(duration: number?)
 	end
 end
 
----------------------------------------------------------------- animação do golpe (Motor6D do ombro)
+---------------------------------------------------------------- juntas do braço
 
-type Key = { number } -- { t, pitch, yaw, roll }
-type Active = { Keys: { Key }, Start: number, Duration: number }
--- Junta do ombro. Rig clássico: Motor6D (a pose vai no C0, que o Animator não toca).
+-- Junta do braço. Rig clássico: Motor6D (a pose vai no C0, que o Animator não toca).
 -- Rig novo de avatar: AnimationConstraint (o Animator reescreve o Transform a cada quadro,
 -- então a pose é escrita no Transform depois dele, em PreSimulation).
 type Joint = { Node: Instance, Constraint: boolean, OrigC0: CFrame }
-type Motors = { Right: Joint, Left: Joint? }
-
-local IDLE = { 1.25, -0.15, 0 }
-
-local function key(t: number, pitch: number, yaw: number, roll: number): Key
-	return { t, pitch, yaw, roll }
-end
-
-local function idleKey(t: number): Key
-	return key(t, IDLE[1], IDLE[2], IDLE[3])
-end
-
-local ANIMS: { [string]: { Key } } = {
-	Light1 = { idleKey(0), key(0.12, 1.45, -1.2, 0.1), key(0.35, 1.5, 1.1, 0), idleKey(1) },
-	Light2 = { idleKey(0), key(0.12, 1.45, 1.2, -0.1), key(0.35, 1.5, -1.1, 0), idleKey(1) },
-	Light3 = { idleKey(0), key(0.14, 2.9, 0, 0), key(0.34, 0.7, 0, 0), idleKey(1) },
-	Light4 = { idleKey(0), key(0.22, 1.5, -1.6, 0.3), key(0.5, 1.6, 1.8, 0), idleKey(1) },
-	Heavy = { idleKey(0), key(0.25, 3, 0.2, 0), key(0.4, 0.5, 0, 0), idleKey(1) },
-	Skill = { idleKey(0), key(0.25, 2.6, 0, 0), key(0.45, 1.3, 0, 0), idleKey(1) },
-}
--- Golpe dos inimigos: o impacto cai em ~47% do tempo total (os perfis de ataque mantêm
--- o windup perto dessa fração do total), então a descida do braço coincide com o dano.
-ANIMS.Enemy = { idleKey(0), key(0.36, 2.9, 0.2, 0), key(0.47, 0.5, 0, 0), key(0.62, 0.8, 0, 0), idleKey(1) }
+type Motors = { Right: Joint, Left: Joint?, RightElbow: Joint?, LeftElbow: Joint? }
 
 local weakMotors = setmetatable({} :: { [Model]: Motors }, { __mode = "k" })
-local weakActive = setmetatable({} :: { [Model]: Active }, { __mode = "k" })
 
 local function makeJoint(inst: Instance?): Joint?
 	if not inst then
@@ -176,35 +159,74 @@ local function makeJoint(inst: Instance?): Joint?
 	return nil
 end
 
+local function childJoint(model: Model, partName: string, jointName: string): Joint?
+	local part = model:FindFirstChild(partName)
+	return if part then makeJoint(part:FindFirstChild(jointName)) else nil
+end
+
 local function getMotors(character: Model): Motors?
 	local cached = weakMotors[character]
 	if cached then
 		return cached
 	end
-	local right: Joint? = nil
-	local left: Joint? = nil
-	local rUpper = character:FindFirstChild("RightUpperArm")
-	local lUpper = character:FindFirstChild("LeftUpperArm")
-	if rUpper then
-		right = makeJoint(rUpper:FindFirstChild("RightShoulder"))
-	end
-	if lUpper then
-		left = makeJoint(lUpper:FindFirstChild("LeftShoulder"))
-	end
-	if not right then
-		local torso = character:FindFirstChild("Torso")
-		if torso then
-			right = makeJoint(torso:FindFirstChild("Right Shoulder"))
-			left = makeJoint(torso:FindFirstChild("Left Shoulder"))
+	local right = childJoint(character, "RightUpperArm", "RightShoulder")
+	local entry: Motors
+	if right then
+		-- R15: ombro e cotovelo. Só guarda quando o rig já montou os cotovelos.
+		entry = {
+			Right = right,
+			Left = childJoint(character, "LeftUpperArm", "LeftShoulder"),
+			RightElbow = childJoint(character, "RightLowerArm", "RightElbow"),
+			LeftElbow = childJoint(character, "LeftLowerArm", "LeftElbow"),
+		}
+		if not entry.RightElbow then
+			return entry
 		end
+	else
+		local r6 = childJoint(character, "Torso", "Right Shoulder")
+		if not r6 then
+			return nil
+		end
+		entry = { Right = r6, Left = childJoint(character, "Torso", "Left Shoulder") }
 	end
-	if not right then
-		return nil
-	end
-	local entry: Motors = { Right = right, Left = left }
 	weakMotors[character] = entry
 	return entry
 end
+
+local function setPose(joint: Joint, pitch: number, yaw: number, roll: number, mirror: boolean)
+	local sign = if mirror then -1 else 1
+	local r = CFrame.Angles(0, yaw * sign, 0) * CFrame.Angles(pitch, 0, 0) * CFrame.Angles(0, 0, roll * sign)
+	local node = joint.Node
+	if joint.Constraint then
+		if node:IsA("AnimationConstraint") then
+			node.Transform = r
+		end
+	elseif node:IsA("Motor6D") then
+		local p = joint.OrigC0.Position
+		node.C0 = CFrame.new(p) * r * CFrame.new(-p) * joint.OrigC0
+	end
+end
+
+---------------------------------------------------------------- inimigos (Fase 3): golpe, escudo e passada
+
+type Key = { number } -- { t, pitch, yaw, roll } em radianos
+type Active = { Keys: { Key }, Start: number, Duration: number }
+
+local ENEMY_IDLE = { 1.25, -0.15, 0 }
+
+local function key(t: number, pitch: number, yaw: number, roll: number): Key
+	return { t, pitch, yaw, roll }
+end
+
+local function idleKey(t: number): Key
+	return key(t, ENEMY_IDLE[1], ENEMY_IDLE[2], ENEMY_IDLE[3])
+end
+
+-- Golpe dos inimigos: o impacto cai em ~47% do tempo total (os perfis de ataque mantêm
+-- o windup perto dessa fração do total), então a descida do braço coincide com o dano.
+local ENEMY_SWING: { Key } = { idleKey(0), key(0.36, 2.9, 0.2, 0), key(0.47, 0.5, 0, 0), key(0.62, 0.8, 0, 0), idleKey(1) }
+
+local weakActive = setmetatable({} :: { [Model]: Active }, { __mode = "k" })
 
 local function sample(keys: { Key }, t: number): (number, number, number)
 	local first = keys[1]
@@ -224,28 +246,9 @@ local function sample(keys: { Key }, t: number): (number, number, number)
 	return last[2], last[3], last[4]
 end
 
-local function setPose(joint: Joint, pitch: number, yaw: number, roll: number, mirror: boolean)
-	local sign = if mirror then -1 else 1
-	local r = CFrame.Angles(0, yaw * sign, 0) * CFrame.Angles(pitch, 0, 0) * CFrame.Angles(0, 0, roll * sign)
-	local node = joint.Node
-	if joint.Constraint then
-		if node:IsA("AnimationConstraint") then
-			node.Transform = r
-		end
-	elseif node:IsA("Motor6D") then
-		local p = joint.OrigC0.Position
-		node.C0 = CFrame.new(p) * r * CFrame.new(-p) * joint.OrigC0
-	end
+local function playEnemySwing(model: Model, duration: number)
+	weakActive[model] = { Keys = ENEMY_SWING, Start = os.clock(), Duration = math.max(0.1, duration) }
 end
-
-local function playSwing(character: Model, name: string, duration: number)
-	local keys = ANIMS[name]
-	if keys then
-		weakActive[character] = { Keys = keys, Start = os.clock(), Duration = math.max(0.1, duration) }
-	end
-end
-
----------------------------------------------------------------- inimigos (Fase 3): golpe, escudo e passada
 
 -- Lista guardada por eventos de ChildAdded/ChildRemoved: nada de GetChildren() a cada quadro.
 local enemyList: { Model } = {}
@@ -282,7 +285,7 @@ local function animateEnemy(model: Model, now: number, dt: number)
 	if not motors then
 		return
 	end
-	local pitch, yaw, roll = IDLE[1], IDLE[2], IDLE[3]
+	local pitch, yaw, roll = ENEMY_IDLE[1], ENEMY_IDLE[2], ENEMY_IDLE[3]
 	local act = weakActive[model]
 	if act then
 		local t = (now - act.Start) / act.Duration
@@ -338,33 +341,501 @@ task.spawn(function()
 	end
 end)
 
+---------------------------------------------------------------- armas dos jogadores: pose parada e golpes (Fase 4)
+
+-- Cada classe tem uma pose parada (GameConfig.WeaponVisuals). Os golpes são keyframes do braço
+-- com antecipação, golpe que acelera até o impacto, passagem do ponto e recuperação. Por cima,
+-- uma mola faz a arma atrasar em relação ao braço e passar do ponto no fim: é o peso no ar.
+-- O rastro só liga no trecho do golpe e com a arma rápida; a arma não atravessa o chão.
+
+local WV = GameConfig.WeaponVisuals
+local GRIP_TILT = math.rad(WV.GripTilt)
+local MAX_LAG = math.rad(WV.MaxLag)
+local STRIKE_CENTER = math.rad(80) -- SwingWeight amplia os golpes em volta desta altura do braço
+
+type Pose = { p: number, y: number, r: number, e: number, g: number } -- radianos; g: 1 = pegada parada, 0 = pegada de golpe
+type SwingKey = { t: number, p: number, y: number, r: number, e: number, ease: string, strike: boolean, trail: boolean }
+type SwingPlan = { Keys: { SwingKey }, Poses: { Pose }, Hand: string } -- Hand: "Right", "Left" ou "Both"
+type Spring = { P: number, Y: number, VP: number, VY: number, Ready: boolean }
+type Swing = { Plan: SwingPlan, Start: number, Duration: number, FromRight: Pose, FromLeft: Pose, Whooshed: boolean }
+-- Points: pontos da arma (no espaço do Handle) que não podem passar do chão: o fio da lâmina e a ponta.
+type Grip = { Weld: Weld, Hand: BasePart, Trails: { Trail }, TrailOn: boolean, Points: { Vector3 } }
+type WeaponState = {
+	Class: string,
+	Visual: GameConfig.WeaponVisual,
+	Idle: Pose,
+	Right: Pose, -- última pose aplicada, antes do espelho
+	Left: Pose,
+	SpringR: Spring,
+	SpringL: Spring,
+	Swing: Swing?,
+	Container: Instance?,
+	Grips: { [string]: Grip },
+	ScanAt: number,
+	FloorY: number?,
+	FloorAt: number,
+	Phase: number,
+}
+
+local EASE: { [string]: (number) -> number } = {
+	smooth = function(u: number): number
+		return u * u * (3 - 2 * u)
+	end,
+	out = function(u: number): number -- freia ao chegar
+		local v = 1 - u
+		return 1 - v * v
+	end,
+	["in"] = function(u: number): number -- acelera até o impacto
+		return u * u * u
+	end,
+}
+
+-- k(tempo de 0 a 1 do golpe, ombro em graus: ergue, cruza, gira; cotovelo; curva até este ponto; marca)
+-- Marca "strike": o trecho do golpe (toca o som e liga o rastro). "follow": a arma passando do ponto.
+local function k(t: number, p: number, y: number, r: number, e: number, ease: string, mark: string?): SwingKey
+	return {
+		t = t,
+		p = math.rad(p),
+		y = math.rad(y),
+		r = math.rad(r),
+		e = math.rad(e),
+		ease = ease,
+		strike = mark == "strike",
+		trail = mark == "strike" or mark == "follow",
+	}
+end
+
+-- Cada golpe começa na pose em que o braço está e termina na pose parada da classe.
+-- O fim do trecho "strike" (impacto) cai perto do momento em que o servidor aplica o dano.
+local SWINGS: { [string]: { SwingKey } } = {
+	-- leve 1: corte da direita para a esquerda
+	Light1 = {
+		k(0.20, 76, -70, 10, 45, "out"), -- antecipação: a arma vai para trás
+		k(0.27, 78, -76, 12, 48, "smooth"), -- segura a tensão
+		k(0.45, 72, 15, 3, 5, "in", "strike"), -- golpe: acelera até o impacto
+		k(0.62, 72, 72, -6, 20, "out", "follow"), -- passa do ponto e freia
+	},
+	-- leve 2: corte de volta, da esquerda para a direita
+	Light2 = {
+		k(0.20, 76, 70, -10, 45, "out"),
+		k(0.27, 78, 76, -12, 48, "smooth"),
+		k(0.45, 72, -15, -3, 5, "in", "strike"),
+		k(0.62, 72, -72, 6, 20, "out", "follow"),
+	},
+	-- leve 3: de cima para baixo
+	Light3 = {
+		k(0.20, 150, 5, 0, 60, "out"),
+		k(0.27, 158, 6, 0, 65, "smooth"),
+		k(0.45, 70, 0, 0, 10, "in", "strike"),
+		k(0.62, 40, -4, 0, 20, "out", "follow"),
+	},
+	-- leve 4 (finalizador): varrida larga
+	Light4 = {
+		k(0.24, 80, -95, 18, 45, "out"),
+		k(0.32, 82, -102, 20, 48, "smooth"),
+		k(0.48, 74, 20, 0, 5, "in", "strike"),
+		k(0.68, 74, 105, -10, 18, "out", "follow"),
+	},
+	-- pesado: arma bem alta, segura a tensão e desce com tudo
+	Heavy = {
+		k(0.24, 160, 12, 5, 30, "out"),
+		k(0.32, 170, 14, 5, 38, "smooth"),
+		k(0.44, 60, 0, 0, 8, "in", "strike"),
+		k(0.60, 32, -4, 0, 18, "out", "follow"),
+	},
+	-- habilidade padrão (Golpe Quebra-Guarda do Cavaleiro): corte diagonal de cima para baixo
+	Skill = {
+		k(0.15, 150, -40, 25, 55, "out"),
+		k(0.20, 156, -44, 28, 60, "smooth"),
+		k(0.32, 70, 25, 0, 8, "in", "strike"),
+		k(0.50, 45, 60, -12, 20, "out", "follow"),
+	},
+	-- Salto Esmagador: ergue o machado no salto, segura no alto e esmaga ao pousar
+	Skill_Berserker = {
+		k(0.22, 165, 10, 0, 35, "out"),
+		k(0.58, 172, 12, 0, 40, "smooth"),
+		k(0.70, 55, 0, 0, 10, "in", "strike"),
+		k(0.80, 35, -3, 0, 18, "out", "follow"),
+	},
+	-- Avanço Cortante: braços cruzados à frente, abre os dois cortes durante o avanço
+	Skill_Assassin = {
+		k(0.14, 85, 60, -20, 70, "out"),
+		k(0.20, 86, 66, -22, 72, "smooth"),
+		k(0.42, 88, -35, 5, 8, "in", "strike"),
+		k(0.58, 84, -70, 10, 25, "out", "follow"),
+	},
+	-- Investida Esmagadora: maça no alto durante a corrida, esmaga no fim
+	Skill_Barbarian = {
+		k(0.14, 150, 10, 0, 45, "out"),
+		k(0.52, 158, 12, 0, 50, "smooth"),
+		k(0.66, 60, 0, 0, 10, "in", "strike"),
+		k(0.78, 38, -3, 0, 18, "out", "follow"),
+	},
+}
+
+-- Por classe: troca os keyframes e/ou a mão que golpeia (o Assassino alterna as adagas).
+local CLASS_SWINGS: { [string]: { [string]: { Keys: string?, Hand: string? } } } = {
+	Berserker = { Skill = { Keys = "Skill_Berserker" } },
+	Assassin = {
+		Light2 = { Keys = "Light1", Hand = "Left" },
+		Light3 = { Hand = "Both" },
+		Light4 = { Hand = "Both" },
+		Heavy = { Hand = "Both" },
+		Skill = { Keys = "Skill_Assassin", Hand = "Both" },
+	},
+	Barbarian = { Skill = { Keys = "Skill_Barbarian" } },
+}
+
+local weaponStates = setmetatable({} :: { [Model]: WeaponState }, { __mode = "k" })
+local floorRay = RaycastParams.new()
+floorRay.FilterType = Enum.RaycastFilterType.Exclude
+
+local function idlePose(vis: GameConfig.WeaponVisual): Pose
+	local i = vis.Idle
+	return { p = math.rad(i.Pitch), y = math.rad(i.Yaw), r = math.rad(i.Roll), e = math.rad(i.Elbow), g = 1 }
+end
+
+local function keyPose(key: SwingKey, vis: GameConfig.WeaponVisual): Pose
+	local w = vis.SwingWeight
+	return {
+		p = math.clamp(STRIKE_CENTER + (key.p - STRIKE_CENTER) * w, math.rad(-40), math.rad(185)),
+		y = key.y * w,
+		r = key.r * w,
+		e = key.e,
+		g = if vis.SwingKeepsIdleGrip then 1 else 0,
+	}
+end
+
+local function lerpPose(a: Pose, b: Pose, f: number): Pose
+	return {
+		p = a.p + (b.p - a.p) * f,
+		y = a.y + (b.y - a.y) * f,
+		r = a.r + (b.r - a.r) * f,
+		e = a.e + (b.e - a.e) * f,
+		g = a.g + (b.g - a.g) * f,
+	}
+end
+
+local function newSpring(): Spring
+	return { P = 0, Y = 0, VP = 0, VY = 0, Ready = false }
+end
+
+local function getWeaponState(character: Model, classId: string): WeaponState
+	local st = weaponStates[character]
+	if st and st.Class == classId then
+		return st
+	end
+	local vis = GameConfig.GetWeaponVisual(classId)
+	local idle = idlePose(vis)
+	local fresh: WeaponState = {
+		Class = classId,
+		Visual = vis,
+		Idle = idle,
+		Right = table.clone(idle),
+		Left = table.clone(idle),
+		SpringR = newSpring(),
+		SpringL = newSpring(),
+		Swing = nil,
+		Container = nil,
+		Grips = {},
+		ScanAt = 0,
+		FloorY = nil,
+		FloorAt = 0,
+		Phase = math.random() * 10,
+	}
+	weaponStates[character] = fresh
+	return fresh
+end
+
+-- Acha os Welds de pega (o servidor marca cada um com o atributo Hand) e os rastros.
+local function refreshGrips(st: WeaponState, character: Model, now: number)
+	local container = character:FindFirstChild("EquippedIronboundWeapon")
+	if container == st.Container and (st.Grips.Right or now < st.ScanAt) then
+		return
+	end
+	st.Container = container
+	st.ScanAt = now + 0.5
+	st.Grips = {}
+	if not container then
+		return
+	end
+	local boxMin = container:GetAttribute("WeaponBoxMin")
+	local tipZ = if typeof(boxMin) == "Vector3" then boxMin.Z else -4
+	for _, d in container:GetDescendants() do
+		if d:IsA("Weld") and d.Name == "GripWeld" then
+			local side = d:GetAttribute("Hand")
+			local hand = d.Part0
+			local handle = d.Part1
+			if (side == "Right" or side == "Left") and hand and handle then
+				local trails: { Trail } = {}
+				for _, t in handle:GetChildren() do
+					if t:IsA("Trail") then
+						table.insert(trails, t)
+					end
+				end
+				local points: { Vector3 } = { Vector3.new(0, 0, tipZ) }
+				for _, n in { "TrailStart", "TrailEnd" } do
+					local a = handle:FindFirstChild(n)
+					if a and a:IsA("Attachment") then
+						table.insert(points, a.Position)
+					end
+				end
+				st.Grips[side] = { Weld = d, Hand = hand, Trails = trails, TrailOn = false, Points = points }
+			end
+		end
+	end
+end
+
+local function swingPlan(classId: string, name: string, vis: GameConfig.WeaponVisual): SwingPlan?
+	local byClass = CLASS_SWINGS[classId]
+	local override = byClass and byClass[name]
+	local keys = SWINGS[(override and override.Keys) or name]
+	if not keys then
+		return nil
+	end
+	local poses: { Pose } = {}
+	for i, kf in keys do
+		poses[i] = keyPose(kf, vis)
+	end
+	return { Keys = keys, Poses = poses, Hand = (override and override.Hand) or "Right" }
+end
+
+local function playWeaponSwing(character: Model, name: string, duration: number)
+	local classId = character:GetAttribute("WeaponClass")
+	if type(classId) ~= "string" then
+		return
+	end
+	local st = getWeaponState(character, classId)
+	local plan = swingPlan(classId, name, st.Visual)
+	if not plan then
+		return
+	end
+	local qaScale = if RunService:IsStudio() then script:GetAttribute("QA_SwingTimeScale") else nil
+	local slow = if type(qaScale) == "number" and qaScale > 0 then qaScale else 1
+	st.Swing = {
+		Plan = plan,
+		Start = os.clock(),
+		Duration = math.max(0.1, duration) * slow,
+		FromRight = table.clone(st.Right),
+		FromLeft = table.clone(st.Left),
+		Whooshed = false,
+	}
+end
+
+-- Pose no instante t (0 a 1). Devolve também se o trecho atual liga o rastro e se é o golpe.
+local function sampleSwing(plan: SwingPlan, t: number, from: Pose, idle: Pose): (Pose, boolean, boolean)
+	local prevT, prevPose = 0, from
+	for i, kf in plan.Keys do
+		local target = plan.Poses[i]
+		if t <= kf.t then
+			local u = math.clamp((t - prevT) / math.max(1e-4, kf.t - prevT), 0, 1)
+			local ease = EASE[kf.ease] or EASE.smooth
+			return lerpPose(prevPose, target, ease(u)), kf.trail, kf.strike
+		end
+		prevT, prevPose = kf.t, target
+	end
+	local u = math.clamp((t - prevT) / math.max(1e-4, 1 - prevT), 0, 1)
+	return lerpPose(prevPose, idle, EASE.smooth(u)), false, false
+end
+
+-- Respiração na pose parada; andando, a arma balança um pouco mais.
+local function swayed(idle: Pose, phase: number, moving: number): Pose
+	local a = math.rad(1.5 + 3 * moving) * math.sin(phase)
+	return { p = idle.p + a, y = idle.y, r = idle.r, e = idle.e + a * 0.6, g = idle.g }
+end
+
+-- Mola de 2ª ordem: a arma segue o braço com atraso e passa do ponto quando ele freia.
+local function stepSpring(s: Spring, p: number, y: number, freq: number, damping: number, dt: number)
+	if not s.Ready then
+		s.P, s.Y, s.VP, s.VY, s.Ready = p, y, 0, 0, true
+		return
+	end
+	if dt <= 0 then
+		return
+	end
+	local w = 2 * math.pi * freq
+	local h = math.min(dt, 1 / 20) / 2
+	for _ = 1, 2 do
+		s.VP += (w * w * (p - s.P) - 2 * damping * w * s.VP) * h
+		s.VY += (w * w * (y - s.Y) - 2 * damping * w * s.VY) * h
+		s.P += s.VP * h
+		s.Y += s.VY * h
+	end
+	-- o atraso tem teto: além dele a arma vai junto com o braço
+	s.P = p + math.clamp(s.P - p, -MAX_LAG, MAX_LAG)
+	s.Y = y + math.clamp(s.Y - y, -MAX_LAG, MAX_LAG)
+end
+
+local function floorUnder(st: WeaponState, character: Model, root: BasePart, now: number): number?
+	if now >= st.FloorAt then
+		st.FloorAt = now + 0.15
+		floorRay.FilterDescendantsInstances = { character }
+		local hit = Workspace:Raycast(root.Position, Vector3.new(0, -12, 0), floorRay)
+		st.FloorY = if hit then hit.Position.Y else nil
+	end
+	return st.FloorY
+end
+
+-- Altura do ponto mais baixo da arma se o Weld de pega usar este C1.
+local function lowestPoint(grip: Grip, c1: CFrame): number
+	local cf = grip.Hand.CFrame * grip.Weld.C0 * c1:Inverse()
+	local low = math.huge
+	for _, point in grip.Points do
+		low = math.min(low, (cf * point).Y)
+	end
+	return low
+end
+
+-- Gira a arma na mão: rot é a rotação sobre a pegada de golpe (base). Se a arma for ficar
+-- abaixo do chão, acha o menor giro extra que a mantém acima dele.
+local function applyGrip(grip: Grip, base: CFrame, rot: CFrame, floor: number?)
+	local c1 = base * rot:Inverse()
+	if floor then
+		local limit = floor + WV.FloorMargin
+		if lowestPoint(grip, c1) < limit then
+			local function heightWith(c: number): number
+				return lowestPoint(grip, base * (CFrame.Angles(c, 0, 0) * rot):Inverse())
+			end
+			local dir = if heightWith(0.3) >= heightWith(-0.3) then 1 else -1
+			local lo, hi = 0, 1.4
+			if heightWith(dir * hi) >= limit then
+				for _ = 1, 6 do
+					local mid = (lo + hi) / 2
+					if heightWith(dir * mid) >= limit then
+						hi = mid
+					else
+						lo = mid
+					end
+				end
+				c1 = base * (CFrame.Angles(dir * hi, 0, 0) * rot):Inverse()
+			end
+		end
+	end
+	grip.Weld.C1 = c1
+end
+
+local function setTrails(grip: Grip, on: boolean)
+	if grip.TrailOn ~= on then
+		grip.TrailOn = on
+		for _, t in grip.Trails do
+			t.Enabled = on
+		end
+	end
+end
+
+local function driveGrip(st: WeaponState, side: string, pose: Pose, spring: Spring, trailWanted: boolean, mirror: boolean, dt: number, floor: number?)
+	local grip = st.Grips[side]
+	if not grip then
+		return
+	end
+	local vis = st.Visual
+	stepSpring(spring, pose.p, pose.y, vis.LagFrequency, vis.LagDamping, dt)
+	local lagP, lagY = spring.P - pose.p, spring.Y - pose.y
+	local s = if mirror then -1 else 1
+	local gr = vis.Idle.Grip
+	local held = CFrame.identity:Lerp(CFrame.Angles(math.rad(gr[1]), math.rad(gr[2]) * s, math.rad(gr[3]) * s), pose.g)
+	local rot = CFrame.Angles(0, lagY * s, 0) * CFrame.Angles(lagP, 0, 0) * held
+	local base = CFrame.new(0, 0, vis.GripSlide) * CFrame.Angles(-GRIP_TILT, 0, 0)
+	applyGrip(grip, base, rot, floor)
+	local speed = math.sqrt(spring.VP * spring.VP + spring.VY * spring.VY)
+	setTrails(grip, trailWanted and speed > WV.TrailMinSpeed)
+end
+
+local function updateWeapon(plr: Player, character: Model, classId: string, now: number, dt: number)
+	local motors = getMotors(character)
+	local hum = character:FindFirstChildOfClass("Humanoid")
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if not motors or not hum or hum.Health <= 0 or not root or not root:IsA("BasePart") then
+		return
+	end
+	local st = getWeaponState(character, classId)
+	refreshGrips(st, character, now)
+	local frozen = plr == player and now < hitstopUntil
+	local stepDt = if frozen then 0 else dt
+
+	local v = root.AssemblyLinearVelocity
+	local moving = math.clamp(Vector3.new(v.X, 0, v.Z).Magnitude / 16, 0, 1)
+	st.Phase += stepDt * (1.6 + 5 * moving)
+	local idle = swayed(st.Idle, st.Phase, moving)
+
+	-- QA (só no Studio): QA_SwingPose = "Heavy@0.44" segura esse golpe nesse instante
+	if plr == player and RunService:IsStudio() then
+		local qa = script:GetAttribute("QA_SwingPose")
+		if type(qa) == "string" then
+			local name, at = string.match(qa, "^([%w_]+)@([%d%.]+)$")
+			local tq = tonumber(at)
+			local plan = if name and tq then swingPlan(classId, name, st.Visual) else nil
+			if plan and tq then
+				st.Swing = {
+					Plan = plan,
+					Start = now - math.clamp(tq, 0, 0.999),
+					Duration = 1,
+					FromRight = st.Idle,
+					FromLeft = st.Idle,
+					Whooshed = true,
+				}
+			end
+		end
+	end
+
+	local right, left = idle, idle
+	local trailR, trailL = false, false
+	local swing = st.Swing
+	if swing then
+		if frozen then
+			swing.Start += dt
+		end
+		local t = (now - swing.Start) / swing.Duration
+		if t >= 1 then
+			st.Swing = nil
+		else
+			local hand = swing.Plan.Hand
+			local striking = false
+			if hand ~= "Left" then
+				local pose, trail, strike = sampleSwing(swing.Plan, t, swing.FromRight, idle)
+				right, trailR, striking = pose, trail, strike
+			end
+			if hand ~= "Right" then
+				local pose, trail, strike = sampleSwing(swing.Plan, t, swing.FromLeft, idle)
+				left, trailL, striking = pose, trail, striking or strike
+			end
+			if striking and not swing.Whooshed then
+				swing.Whooshed = true
+				playSound("Whoosh", root, st.Visual.WhooshPitch * (0.94 + math.random() * 0.12))
+			end
+		end
+	end
+	st.Right, st.Left = right, left
+
+	local dual = classId == "Assassin"
+	-- sem cotovelo (avatar R6), o ombro sobe o que o cotovelo dobraria
+	local noElbow = motors.RightElbow == nil
+	setPose(motors.Right, if noElbow then right.p + right.e * 0.6 else right.p, right.y, right.r, false)
+	if motors.RightElbow then
+		setPose(motors.RightElbow, right.e, 0, 0, false)
+	end
+	if dual and motors.Left then
+		setPose(motors.Left, if noElbow then left.p + left.e * 0.6 else left.p, left.y, left.r, true)
+		if motors.LeftElbow then
+			setPose(motors.LeftElbow, left.e, 0, 0, false)
+		end
+	end
+
+	local floor = floorUnder(st, character, root, now)
+	driveGrip(st, "Right", right, st.SpringR, trailR, false, stepDt, floor)
+	if dual then
+		driveGrip(st, "Left", left, st.SpringL, trailL, true, stepDt, floor)
+	end
+end
+
 -- PreSimulation roda depois do Animator: a pose vence a animação padrão do avatar
 RunService.PreSimulation:Connect(function(dt: number)
 	local now = os.clock()
 	for _, plr in Players:GetPlayers() do
 		local char = plr.Character
-		local weaponClass = char and char:GetAttribute("WeaponClass")
-		if char and weaponClass then
-			local motors = getMotors(char)
-			if motors then
-				local pitch, yaw, roll = IDLE[1], IDLE[2], IDLE[3]
-				local act = weakActive[char]
-				if act then
-					if plr == player and now < hitstopUntil then
-						act.Start += dt
-					end
-					local t = (now - act.Start) / act.Duration
-					if t >= 1 then
-						weakActive[char] = nil
-					else
-						pitch, yaw, roll = sample(act.Keys, t)
-					end
-				end
-				setPose(motors.Right, pitch, yaw, roll, false)
-				if weaponClass == "Assassin" and motors.Left then
-					setPose(motors.Left, pitch, yaw, roll, true)
-				end
-			end
+		local classId = char and char:GetAttribute("WeaponClass")
+		if char and type(classId) == "string" then
+			updateWeapon(plr, char, classId, now, dt)
 		end
 	end
 	for _, enemy in enemyList do
@@ -575,7 +1046,7 @@ local function perform(name: string)
 
 	actionRemote:FireServer(name, dir)
 	if anim then
-		playSwing(char, anim, lock)
+		playWeaponSwing(char, anim, lock)
 	end
 end
 
@@ -784,7 +1255,11 @@ feedbackRemote.OnClientEvent:Connect(function(kind: unknown, pos: unknown, amoun
 		floatingText(position, text, COLORS.Skill)
 	elseif kind == "Swing" then
 		if target and target ~= player.Character then
-			playSwing(target, text, value)
+			if target:GetAttribute("WeaponClass") then
+				playWeaponSwing(target, text, value)
+			elseif text == "Enemy" then
+				playEnemySwing(target, value)
+			end
 		end
 	elseif kind == "Voice" then
 		if target then

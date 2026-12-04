@@ -38,7 +38,7 @@ O `default.project.json` deixa o projeto pronto para o Rojo, caso um dia você q
 1. Dados e configuração: feita
 2. Combate, vozes e armas: feita
 3. Arenas, ondas, recompensas e HUD: feita (falta só o seu playtest)
-4. Visual 3D, UI e showcase: em andamento (armas 3D feitas)
+4. Visual 3D, UI e showcase: em andamento (armas 3D, poses paradas e golpes feitos)
 
 ## Controles
 
@@ -69,19 +69,35 @@ Apertar o bloqueio no instante certo é o Parry Perfeito (a janela muda por clas
 
 As armas foram geradas pelo gerador 3D do Studio a partir da folha de conceito e ficam em `ServerStorage.IronboundAssets.Weapons`. O `WeaponVisualsServer` copia o modelo da classe e prende na mão. Se o modelo de uma classe faltar, ele monta a arma de blocos de antes.
 
-| Classe | Arma | Peças | Asset gerado |
+| Classe | Arma | Comprimento | Aparência |
 | --- | --- | --- | --- |
-| Cavaleiro | Espada Longa Arcana | Blade, Hilt, BladeGlow (casca Neon), luz azul e faíscas | 73100531305843 |
-| Berserker | Machado Duplo Pesado | Mesh | 114971734272409 |
-| Assassino | Adagas Duplas Rúnicas (uma em cada mão) | Mesh, luz roxa e brilho das runas | 127334797588133 |
-| Bárbaro | Maça com Espinhos (cabeça repintada de ferro escuro) | Mesh | 92570598765786 |
+| Cavaleiro | Espada Longa Arcana | 4,8 studs | aço limpo, guarda de latão (repintada; sem brilho, luz ou faíscas) |
+| Berserker | Machado Duplo Pesado | 5,3 studs (modelo de 4,6 × `Scale` 1,15) | ferro com cabo enrolado |
+| Assassino | Adagas Duplas Rúnicas (uma em cada mão) | 2,3 studs | aço escuro (repintada; sem luz nem brilho de runas) |
+| Bárbaro | Maça com Espinhos | 4,4 studs | ferro escuro e cabo de madeira |
+
+Nenhuma arma tem Neon, luz ou partícula. Ao repintar, o gerador recria as malhas em outra posição; as peças novas foram encaixadas de volta na geometria antiga ponto a ponto (erro médio de 0,0002 stud na espada e 0,018 na adaga).
 
 Como cada modelo é montado:
 
 - `Handle`: Part invisível no centro da empunhadura. A lâmina aponta para o -Z do Handle; a largura (guarda, lâminas do machado) fica no eixo Y.
-- `TrailStart` e `TrailEnd`: attachments no Handle. O rastro do golpe vai de um ao outro (ao longo da lâmina na espada e na adaga, de lado a lado da cabeça no machado e na maça).
-- Luzes e partículas dentro do modelo vão junto para a mão.
-- Para mudar o tamanho ou o ponto de pega, mexa no modelo no Studio (Handle e peças juntos). Não precisa mexer no código.
+- `TrailStart` e `TrailEnd`: attachments no Handle. O rastro do golpe vai de um ao outro (ao longo da lâmina na espada e na adaga, de lado a lado da cabeça no machado e na maça). Os dois pontos e a ponta da arma também são os pontos que não podem passar do chão.
+
+### Pose parada e golpes
+
+Tudo o que é aparência das armas fica em `GameConfig.WeaponVisuals` (ângulos em graus). Nada ali muda dano, alcance, hitbox ou tempo de golpe.
+
+- `Scale`: tamanho da arma da classe (multiplica o modelo). O machado é o único acima de 1.
+- `GripSlide`: desliza a arma na mão (positivo = a mão segura mais perto do fim do cabo).
+- `Idle`: pose parada. `Pitch` ergue o braço, `Yaw` leva para dentro (+) ou para fora (-), `Roll` gira o braço, `Elbow` dobra o cotovelo e `Grip` gira a arma dentro da mão. Cavaleiro: espada em guarda na diagonal. Berserker: machado apoiado no ombro. Assassino: adagas em pegada invertida, punhos erguidos. Bárbaro: maça em pé ao lado do corpo.
+- `SwingWeight`: amplitude dos golpes (Berserker 1,12, Bárbaro 1,08, Cavaleiro 1, Assassino 0,9).
+- `LagFrequency` e `LagDamping`: a "mola" que faz a arma atrasar em relação ao braço e passar do ponto no fim. Frequência menor = arma mais pesada.
+- `SwingKeepsIdleGrip`: o Assassino golpeia sem largar a pegada invertida.
+- `WhooshPitch`: tom do som da arma cortando o ar (som `Whoosh` do SoundBank, ainda sem áudio).
+- `TrailLifetime`, `TrailTransparency`, `TrailColor`, `TrailMinSpeed`: rastro claro de aço, sem brilho, que só liga no trecho rápido do golpe.
+- `FloorMargin`: a arma para a esta altura do chão em vez de atravessá-lo.
+
+Os golpes (keyframes do ombro e do cotovelo) ficam na tabela `SWINGS` do `CombatClient`: antecipação que freia ao chegar, uma pausa curta de tensão, golpe que acelera até o impacto (perto do instante em que o servidor aplica o dano), passagem do ponto e recuperação de volta à pose da classe. Cada golpe começa na pose em que o braço está, então o combo encadeia sem saltos. Habilidades têm golpe próprio por classe, e o Assassino alterna as adagas no combo (corte 1 com a direita, corte 2 com a esquerda, o resto com as duas).
 
 ### Limites conhecidos
 
@@ -135,7 +151,7 @@ Como cada modelo é montado:
 
 ## Testes no Studio
 
-Atributos que só funcionam no Studio (mude no painel Propriedades durante o Play, no lado do servidor):
+Atributos que só funcionam no Studio (mude no painel Propriedades durante o Play, no lado do servidor, salvo onde a tabela indica o cliente):
 
 | Script | Atributo | O que faz |
 | --- | --- | --- |
@@ -145,6 +161,8 @@ Atributos que só funcionam no Studio (mude no painel Propriedades durante o Pla
 | `World.WaveManager` | `QA_Status` | mostra fase, onda e contagens |
 | `Combat.PvPAndRewardsManager` | `QA_RoundKill` = nome (ou `*`) | soma um abate de rodada no PvP |
 | `Combat.PvPAndRewardsManager` | `QA_LastKill` | resume o último abate tratado |
+| `StarterPlayerScripts.CombatClient` (lado do cliente, em `PlayerScripts`) | `QA_SwingTimeScale` = número | deixa a animação dos golpes tantas vezes mais lenta |
+| `StarterPlayerScripts.CombatClient` (lado do cliente, em `PlayerScripts`) | `QA_SwingPose` = `"Heavy@0.44"` | segura o golpe pedido nesse instante (0 a 1) para ajustar a pose; apague para soltar |
 
 ## Limites conhecidos da Fase 3
 

@@ -6,13 +6,16 @@
 	Monta a arma da classe escolhida na mão do personagem (só visual, sem colisão).
 	- Modelo 3D (Fase 4): ServerStorage.IronboundAssets.Weapons.<Classe>, um Model com
 	  um Part "Handle" no ponto de pega (a lâmina aponta para -Z do Handle) e os
-	  attachments TrailStart/TrailEnd no Handle. Luzes e partículas do modelo vêm junto.
+	  attachments TrailStart/TrailEnd no Handle.
 	- Sem o modelo da classe, monta a arma de blocos (SPECS) como antes.
-	- Handle invisível preso à mão por Weld usando o RightGripAttachment.
+	- Tamanho, deslize da pegada, inclinação e rastro vêm de GameConfig.WeaponVisuals.
+	- Handle invisível preso à mão por um Weld "GripWeld" (atributo Hand = "Right"/"Left").
+	  O CombatClient gira a arma nesse Weld para a pose parada e o balanço do golpe.
 	- Demais peças presas ao Handle por Weld.
-	- Trail ligado só enquanto o atributo CombatState do personagem == "Attacking".
-	- Atributo WeaponClass no personagem (o cliente usa para a pose de espera).
-	- Atributo WeaponVisual na arma: "Mesh" (modelo 3D) ou "Parts" (blocos).
+	- O rastro nasce desligado: quem liga é o CombatClient, só com a arma rápida no ar.
+	- Atributo WeaponClass no personagem (o cliente escolhe a pose por ele).
+	- Atributos na arma: WeaponName, WeaponVisual ("Mesh" ou "Parts"), WeaponBoxMin e
+	  WeaponBoxMax (caixa da arma no espaço do Handle; o cliente usa para ela não atravessar o chão).
 ]]
 
 local Players = game:GetService("Players")
@@ -20,9 +23,10 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerStorage = game:GetService("ServerStorage")
 
 local GameConfig = require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("GameConfig"))
+local WV = GameConfig.WeaponVisuals
 
 local WEAPON_NAME = "EquippedIronboundWeapon"
-local GRIP_TILT = math.rad(25)
+local GRIP_TILT = math.rad(WV.GripTilt)
 
 type PartSpec = {
 	Name: string,
@@ -35,7 +39,6 @@ type PartSpec = {
 
 type WeaponSpec = {
 	Parts: { PartSpec },
-	TrailColor: Color3,
 	TrailFrom: Vector3, -- relativo ao Handle
 	TrailTo: Vector3,
 }
@@ -49,15 +52,15 @@ local function p(name: string, size: Vector3, offset: CFrame, color: Color3, mat
 	return { Name = name, Size = size, Offset = offset, Color = color, Material = material, Shape = shape }
 end
 
+-- Armas de blocos: só aparecem se faltar o modelo 3D da classe.
 local SPECS: { [string]: WeaponSpec } = {
 	Knight = {
 		Parts = {
-			p("Blade", Vector3.new(0.28, 0.55, 4.4), CFrame.new(0, 0, -2.6), Color3.fromRGB(95, 195, 255), Enum.Material.Neon),
+			p("Blade", Vector3.new(0.28, 0.55, 4.4), CFrame.new(0, 0, -2.6), STEEL, Enum.Material.Metal),
 			p("Crossguard", Vector3.new(0.3, 0.3, 1.5), CFrame.new(0, 0, -0.3) * CFrame.Angles(0, 0, math.rad(90)), GOLD, Enum.Material.Metal),
 			p("Grip", Vector3.new(0.3, 0.3, 0.9), CFrame.new(0, 0, 0.1), DARK, Enum.Material.Fabric),
 			p("Pommel", Vector3.new(0.45, 0.45, 0.45), CFrame.new(0, 0, 0.6), GOLD, Enum.Material.Metal, Enum.PartType.Ball),
 		},
-		TrailColor = Color3.fromRGB(80, 185, 255),
 		TrailFrom = Vector3.new(0, 0, -1.0),
 		TrailTo = Vector3.new(0, 0, -4.8),
 	},
@@ -68,17 +71,15 @@ local SPECS: { [string]: WeaponSpec } = {
 			p("AxeHeadB", Vector3.new(0.3, 2.6, 1.3), CFrame.new(0, -1.1, -3.3), Color3.fromRGB(165, 55, 65), Enum.Material.Metal),
 			p("Spike", Vector3.new(0.3, 0.3, 0.9), CFrame.new(0, 0, -3.95), STEEL, Enum.Material.Metal),
 		},
-		TrailColor = Color3.fromRGB(220, 75, 75),
 		TrailFrom = Vector3.new(0, 2.3, -3.3),
 		TrailTo = Vector3.new(0, -2.3, -3.3),
 	},
 	Assassin = {
 		Parts = {
-			p("Blade", Vector3.new(0.2, 0.45, 2.1), CFrame.new(0, 0, -1.55), Color3.fromRGB(155, 95, 255), Enum.Material.Neon),
+			p("Blade", Vector3.new(0.2, 0.45, 2.1), CFrame.new(0, 0, -1.55), STEEL, Enum.Material.Metal),
 			p("Guard", Vector3.new(0.25, 0.25, 0.7), CFrame.new(0, 0, -0.45) * CFrame.Angles(0, 0, math.rad(90)), DARK, Enum.Material.Metal),
 			p("Grip", Vector3.new(0.25, 0.25, 0.8), CFrame.new(0, 0, 0.05), DARK, Enum.Material.Fabric),
 		},
-		TrailColor = Color3.fromRGB(145, 85, 255),
 		TrailFrom = Vector3.new(0, 0, -0.8),
 		TrailTo = Vector3.new(0, 0, -2.6),
 	},
@@ -92,7 +93,6 @@ local SPECS: { [string]: WeaponSpec } = {
 			p("SpikeRight", Vector3.new(0.9, 0.35, 0.35), CFrame.new(1.0, 0, -3.3), STEEL, Enum.Material.Metal),
 			p("SpikeTip", Vector3.new(0.35, 0.35, 0.9), CFrame.new(0, 0, -4.1), STEEL, Enum.Material.Metal),
 		},
-		TrailColor = Color3.fromRGB(245, 175, 75),
 		TrailFrom = Vector3.new(0, 1.2, -3.3),
 		TrailTo = Vector3.new(0, -1.2, -3.3),
 	},
@@ -128,30 +128,46 @@ local function ghost(part: BasePart, keepShadow: boolean?)
 	part.Anchored = false
 end
 
--- prende o Handle (ponto de pega) na mão
-local function weldToHand(handle: BasePart, hand: BasePart, right: boolean)
+-- Aumenta a caixa da arma (no espaço do Handle) para caber uma peça.
+local function growBox(mn: Vector3, mx: Vector3, offset: CFrame, size: Vector3): (Vector3, Vector3)
+	local half = size / 2
+	for _, sx in { -1, 1 } do
+		for _, sy in { -1, 1 } do
+			for _, sz in { -1, 1 } do
+				local corner = offset * Vector3.new(half.X * sx, half.Y * sy, half.Z * sz)
+				mn = mn:Min(corner)
+				mx = mx:Max(corner)
+			end
+		end
+	end
+	return mn, mx
+end
+
+-- Prende o Handle (ponto de pega) na mão. C1 = pegada de golpe; o cliente gira a partir dela.
+local function weldToHand(handle: BasePart, hand: BasePart, right: boolean, slide: number)
 	handle.CFrame = hand.CFrame
 	local weld = Instance.new("Weld")
 	weld.Name = "GripWeld"
 	weld.Part0 = hand
 	weld.Part1 = handle
 	weld.C0 = gripCFrame(hand, right)
-	weld.C1 = CFrame.Angles(-GRIP_TILT, 0, 0)
+	weld.C1 = CFrame.new(0, 0, slide) * CFrame.Angles(-GRIP_TILT, 0, 0)
+	weld:SetAttribute("Hand", if right then "Right" else "Left")
 	weld.Parent = handle
 end
 
-local function newTrail(handle: BasePart, a0: Attachment, a1: Attachment, color: Color3): Trail
+local function newTrail(handle: BasePart, a0: Attachment, a1: Attachment): Trail
 	local trail = Instance.new("Trail")
 	trail.Name = "WeaponTrail"
 	trail.Attachment0 = a0
 	trail.Attachment1 = a1
-	trail.Lifetime = 0.22
+	trail.Lifetime = WV.TrailLifetime
 	trail.MinLength = 0.05
 	trail.FaceCamera = true
-	trail.LightEmission = 0.6
-	trail.Color = ColorSequence.new(color)
+	trail.LightEmission = 0
+	trail.Color = ColorSequence.new(WV.TrailColor)
 	trail.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.15),
+		NumberSequenceKeypoint.new(0, WV.TrailTransparency),
 		NumberSequenceKeypoint.new(1, 1),
 	})
 	trail.Enabled = false
@@ -173,14 +189,18 @@ local function getTemplate(classId: string): Model?
 	return nil
 end
 
--- copia o modelo 3D e prende cada peça ao Handle na mesma posição relativa
-local function buildFromTemplate(container: Model, hand: BasePart, right: boolean, template: Model, color: Color3, suffix: string): { Trail }
+-- Copia o modelo 3D, aplica o tamanho da classe e prende cada peça ao Handle na mesma
+-- posição relativa. Devolve a caixa da arma no espaço do Handle.
+local function buildFromTemplate(container: Model, hand: BasePart, right: boolean, template: Model, vis: GameConfig.WeaponVisual, suffix: string): (Vector3, Vector3)
 	local copy = template:Clone()
 	copy.Name = template.Name .. suffix
+	if math.abs(vis.Scale - 1) > 1e-3 then
+		copy:ScaleTo(copy:GetScale() * vis.Scale)
+	end
 	local found = copy:FindFirstChild("Handle")
 	if not found or not found:IsA("BasePart") then
 		copy:Destroy()
-		return {}
+		return Vector3.zero, Vector3.zero
 	end
 	local handle: BasePart = found
 	for _, d in copy:GetDescendants() do
@@ -190,11 +210,13 @@ local function buildFromTemplate(container: Model, hand: BasePart, right: boolea
 	end
 
 	local base = handle.CFrame
+	local mn, mx = Vector3.zero, Vector3.zero
 	ghost(handle)
-	weldToHand(handle, hand, right)
+	weldToHand(handle, hand, right, vis.GripSlide)
 	for _, d in copy:GetDescendants() do
 		if d:IsA("BasePart") and d ~= handle then
 			local offset = base:ToObjectSpace(d.CFrame)
+			mn, mx = growBox(mn, mx, offset, d.Size)
 			ghost(d, true)
 			d.CFrame = handle.CFrame * offset
 			local w = Instance.new("Weld")
@@ -205,26 +227,26 @@ local function buildFromTemplate(container: Model, hand: BasePart, right: boolea
 		end
 	end
 
-	local trails: { Trail } = {}
 	local a0 = handle:FindFirstChild("TrailStart")
 	local a1 = handle:FindFirstChild("TrailEnd")
 	if a0 and a0:IsA("Attachment") and a1 and a1:IsA("Attachment") then
-		table.insert(trails, newTrail(handle, a0, a1, color))
+		newTrail(handle, a0, a1)
 	end
 	copy.Parent = container
-	return trails
+	return mn, mx
 end
 
--- arma de blocos (reserva quando falta o modelo 3D)
-local function buildOne(container: Model, hand: BasePart, right: boolean, spec: WeaponSpec, suffix: string): { Trail }
+-- Arma de blocos (reserva quando falta o modelo 3D). Devolve a caixa da arma.
+local function buildOne(container: Model, hand: BasePart, right: boolean, spec: WeaponSpec, vis: GameConfig.WeaponVisual, suffix: string): (Vector3, Vector3)
 	local handle = Instance.new("Part")
 	handle.Name = "Handle" .. suffix
 	handle.Size = Vector3.new(0.4, 0.4, 0.4)
 	handle.Transparency = 1
 	ghost(handle)
-	weldToHand(handle, hand, right)
+	weldToHand(handle, hand, right, vis.GripSlide)
 	handle.Parent = container
 
+	local mn, mx = Vector3.zero, Vector3.zero
 	for _, ps in spec.Parts do
 		local part = Instance.new("Part")
 		part.Name = ps.Name .. suffix
@@ -234,6 +256,7 @@ local function buildOne(container: Model, hand: BasePart, right: boolean, spec: 
 		if ps.Shape then
 			part.Shape = ps.Shape
 		end
+		mn, mx = growBox(mn, mx, ps.Offset, ps.Size)
 		ghost(part)
 		part.CFrame = handle.CFrame * ps.Offset
 		part.Parent = container
@@ -252,7 +275,8 @@ local function buildOne(container: Model, hand: BasePart, right: boolean, spec: 
 	a1.Name = "TrailEnd"
 	a1.Position = spec.TrailTo
 	a1.Parent = handle
-	return { newTrail(handle, a0, a1, spec.TrailColor) }
+	newTrail(handle, a0, a1)
+	return mn, mx
 end
 
 local function buildWeapon(character: Model, classId: string)
@@ -261,6 +285,7 @@ local function buildWeapon(character: Model, classId: string)
 		old:Destroy()
 	end
 	local cfg = GameConfig.GetClass(classId)
+	local vis = GameConfig.GetWeaponVisual(cfg.Id)
 	local spec = SPECS[cfg.Id]
 	local hand = findHand(character, true)
 	if not spec or not hand then
@@ -273,36 +298,24 @@ local function buildWeapon(character: Model, classId: string)
 
 	local template = getTemplate(cfg.Id)
 	container:SetAttribute("WeaponVisual", if template then "Mesh" else "Parts")
-	local function build(h: BasePart, right: boolean, suffix: string): { Trail }
+	local function build(h: BasePart, right: boolean, suffix: string): (Vector3, Vector3)
 		if template then
-			return buildFromTemplate(container, h, right, template, spec.TrailColor, suffix)
+			return buildFromTemplate(container, h, right, template, vis, suffix)
 		end
-		return buildOne(container, h, right, spec, suffix)
+		return buildOne(container, h, right, spec, vis, suffix)
 	end
 
-	local trails = build(hand, true, "")
+	local mn, mx = build(hand, true, "")
 	if cfg.Id == "Assassin" then
 		local left = findHand(character, false)
 		if left then
-			for _, t in build(left, false, "_L") do
-				table.insert(trails, t)
-			end
+			build(left, false, "_L")
 		end
 	end
+	container:SetAttribute("WeaponBoxMin", mn)
+	container:SetAttribute("WeaponBoxMax", mx)
 	container.Parent = character
 	character:SetAttribute("WeaponClass", cfg.Id)
-
-	local function refresh()
-		local on = character:GetAttribute("CombatState") == "Attacking"
-		for _, t in trails do
-			t.Enabled = on
-		end
-	end
-	local conn = character:GetAttributeChangedSignal("CombatState"):Connect(refresh)
-	container.Destroying:Once(function()
-		conn:Disconnect()
-	end)
-	refresh()
 end
 
 local function watch(player: Player)

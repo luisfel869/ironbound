@@ -51,6 +51,27 @@ export type EnemyConfig = {
 	IsBoss: boolean?,
 }
 
+-- Pose do braço da arma, em graus (Fase 4). O Assassino espelha a mesma pose no braço esquerdo.
+export type WeaponPose = {
+	Pitch: number, -- ergue o braço à frente (0 = braço caído)
+	Yaw: number, -- leva o braço para dentro do corpo (+) ou para fora (-)
+	Roll: number, -- gira o braço no próprio eixo
+	Elbow: number, -- dobra o cotovelo (só avatar R15)
+	Grip: { number }, -- {x, y, z}: gira a arma dentro da mão; x inclina a ponta para cima/para trás
+}
+
+-- Aparência da arma de cada classe (Fase 4). Nada aqui muda dano, alcance, hitbox ou tempo de golpe.
+export type WeaponVisual = {
+	Scale: number, -- tamanho da arma: multiplica o modelo em ServerStorage.IronboundAssets.Weapons
+	GripSlide: number, -- studs: desliza a arma na mão (+ = a mão segura mais perto do fim do cabo)
+	Idle: WeaponPose, -- pose parada
+	SwingWeight: number, -- amplitude dos golpes: 1 = normal, mais que 1 = arco maior e mais pesado
+	SwingKeepsIdleGrip: boolean, -- true: golpeia sem trocar a pegada (adagas invertidas do Assassino)
+	LagFrequency: number, -- Hz da "mola" da arma: menor = arma mais pesada, atrasa e passa mais do ponto
+	LagDamping: number, -- 0 a 1: menor = balança mais antes de parar
+	WhooshPitch: number, -- tom do som do golpe no ar (menor = mais grave)
+}
+
 -- Entrada do sorteio de inimigos de cada onda (Fase 3).
 export type WavePoolEntry = {
 	EnemyId: string,
@@ -470,6 +491,65 @@ GameConfig.Feedback = {
 	ReplicationRange = 160, -- só quem está a até 160 studs vê golpes e falas dos outros
 }
 
+-- Armas na mão (Fase 4): tamanho, pose parada e peso do golpe de cada classe. Só aparência.
+-- O servidor (WeaponVisualsServer) usa Scale, GripSlide, GripTilt e o rastro; o cliente
+-- (CombatClient) usa as poses, a mola e o som. Ângulos em graus.
+GameConfig.WeaponVisuals = {
+	GripTilt = 25, -- inclinação da arma na mão durante o golpe (todas as classes)
+	TrailLifetime = 0.16, -- segundos que o rastro da lâmina fica no ar
+	TrailTransparency = 0.6, -- 0 = opaco, 1 = invisível
+	TrailColor = Color3.fromRGB(205, 210, 218), -- rastro claro de aço, sem brilho
+	TrailMinSpeed = 7, -- rad/s: o rastro só aparece com a arma rápida no ar
+	MaxLag = 35, -- graus: o máximo que a arma atrasa ou passa em relação ao braço
+	FloorMargin = 0.35, -- studs: a arma para a esta altura do chão em vez de atravessá-lo
+	Classes = {
+		-- Espada em guarda, inclinada à frente do corpo.
+		Knight = {
+			Scale = 1,
+			GripSlide = 0,
+			Idle = { Pitch = 20, Yaw = 15, Roll = 0, Elbow = 70, Grip = { 10, 12, 0 } },
+			SwingWeight = 1,
+			SwingKeepsIdleGrip = false,
+			LagFrequency = 4.5,
+			LagDamping = 0.55,
+			WhooshPitch = 1.05,
+		},
+		-- Machado apoiado no ombro, cabeça atrás das costas. Maior que a espada (5,3 contra 4,8 studs).
+		Berserker = {
+			Scale = 1.15,
+			GripSlide = 0,
+			Idle = { Pitch = 25, Yaw = 0, Roll = 0, Elbow = 115, Grip = { 75, 0, 0 } },
+			SwingWeight = 1.12,
+			SwingKeepsIdleGrip = false,
+			LagFrequency = 3,
+			LagDamping = 0.42,
+			WhooshPitch = 0.8,
+		},
+		-- Adagas em pegada invertida, punhos erguidos à frente do peito.
+		Assassin = {
+			Scale = 1,
+			GripSlide = 0,
+			Idle = { Pitch = 30, Yaw = -10, Roll = -15, Elbow = 100, Grip = { 185, 0, 0 } },
+			SwingWeight = 0.9,
+			SwingKeepsIdleGrip = true,
+			LagFrequency = 7,
+			LagDamping = 0.7,
+			WhooshPitch = 1.25,
+		},
+		-- Maça em pé ao lado do corpo, cabeça de espinhos para cima.
+		Barbarian = {
+			Scale = 1,
+			GripSlide = 0,
+			Idle = { Pitch = 10, Yaw = -8, Roll = 0, Elbow = 90, Grip = { 58, 0, 0 } },
+			SwingWeight = 1.08,
+			SwingKeepsIdleGrip = false,
+			LagFrequency = 3.4,
+			LagDamping = 0.45,
+			WhooshPitch = 0.85,
+		},
+	} :: { [string]: WeaponVisual },
+}
+
 GameConfig.Rewards = {
 	PvPKillGold = 35,
 	PvPKillScore = 120,
@@ -514,7 +594,8 @@ GameConfig.Skills = {
 }
 
 -- Nomes esperados no ReplicatedStorage.SoundBank.
-GameConfig.SoundNames = { "HitLight", "HitHeavy", "Block", "Parry", "GuardBreak", "Dash", "Skill", "Death" }
+-- Whoosh: a arma cortando o ar no golpe (o tom muda por classe em WeaponVisuals.WhooshPitch).
+GameConfig.SoundNames = { "HitLight", "HitHeavy", "Block", "Parry", "GuardBreak", "Dash", "Skill", "Death", "Whoosh" }
 
 -- Vozes opcionais por classe: Voice_<Classe>_<Evento>, por exemplo Voice_Knight_Parry.
 -- Sem som cadastrado (SoundId vazio), a fala aparece em texto flutuante.
@@ -532,6 +613,11 @@ function GameConfig.GetClass(classId: unknown): ClassConfig
 		end
 	end
 	return CLASSES.Knight
+end
+
+function GameConfig.GetWeaponVisual(classId: unknown): WeaponVisual
+	local classes = GameConfig.WeaponVisuals.Classes
+	return classes[GameConfig.GetClass(classId).Id] or classes.Knight
 end
 
 function GameConfig.IsValidClass(classId: unknown): boolean
