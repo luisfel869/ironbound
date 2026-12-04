@@ -6,7 +6,8 @@
 	Dono de todo o combate: o servidor decide dano, bloqueio, parry, estamina e postura.
 	O cliente só pede ações (CombatAction) e mostra o resultado (CombatFeedback / CombatMove).
 
-	API: Start, HandleAction, RegisterEnemy, EnemyAttack, IsActionable, GetState, OnKilled
+	API: Start, HandleAction, RegisterEnemy, EnemyAttack, IsActionable, GetState,
+	     SecondsSinceHitByPlayer, OnKilled
 ]]
 
 local Players = game:GetService("Players")
@@ -80,6 +81,7 @@ export type EnemyAttackOptions = {
 	Knockback: number?,
 	Heavy: boolean?,
 	AimAt: Vector3?,
+	Shockwave: boolean?, -- no instante do golpe, desenha o anel de impacto nos clientes próximos
 }
 
 local CombatService = {}
@@ -778,7 +780,16 @@ function CombatService.EnemyAttack(model: Model, opts: EnemyAttackOptions): bool
 	}
 	task.delay(windup, function()
 		if actor.Token == token and actor.Alive and actor.Machine.CurrentState == "Attacking" then
-			strike(actor, actor.Root.Position, flatLook(actor), opts.Radius or actor.Enemy.AttackRange + 1, opts.MinDot or 0.2, spec)
+			local radius = opts.Radius or actor.Enemy.AttackRange + 1
+			if opts.Shockwave then
+				-- O anel do cliente é desenhado 2,8 studs abaixo do ponto enviado (altura de um avatar):
+				-- enviamos o chão + 3 para ele nascer rente ao piso, qualquer que seja o tamanho do inimigo.
+				local pos = actor.Root.Position
+				local ground = Workspace:Raycast(pos, Vector3.new(0, -60, 0), rayParams())
+				local ringPos = if ground then Vector3.new(pos.X, ground.Position.Y + 3, pos.Z) else pos
+				feedback("Shockwave", ringPos, radius, "", actor.Model)
+			end
+			strike(actor, actor.Root.Position, flatLook(actor), radius, opts.MinDot or 0.2, spec)
 		end
 	end)
 	return true
@@ -792,6 +803,16 @@ end
 function CombatService.GetState(model: Model): string?
 	local actor = actors[model]
 	return if actor then actor.Machine.CurrentState else nil
+end
+
+-- Segundos desde que OUTRO JOGADOR acertou `player` (math.huge se nunca, ou se não há personagem).
+-- O PvP usa isto para impedir que quem está apanhando fuja para o Lobby.
+function CombatService.SecondsSinceHitByPlayer(player: Player): number
+	local actor = actorByPlayer[player]
+	if not actor or not actor.LastAttacker then
+		return math.huge
+	end
+	return os.clock() - actor.LastAttackAt
 end
 
 function CombatService.OnKilled(listener: (KillInfo) -> ()): () -> ()

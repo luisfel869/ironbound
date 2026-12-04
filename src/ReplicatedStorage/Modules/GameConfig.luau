@@ -12,6 +12,7 @@ export type ClassConfig = {
 	Id: string,
 	DisplayName: string,
 	Role: string,
+	Color: Color3, -- cor da classe: estandartes do Lobby e cartões do HUD
 	WeaponName: string,
 	MaxHealth: number,
 	MaxStamina: number,
@@ -45,8 +46,32 @@ export type EnemyConfig = {
 	AttackCooldown: number,
 	GoldReward: number,
 	ScoreReward: number,
-	BlocksFrontal: boolean?, -- bloqueia golpes leves vindos de frente (Fase 3)
+	BlocksFrontal: boolean?, -- bloqueia golpes leves vindos de frente
+	Scale: number?, -- tamanho do corpo em relação a um avatar clássico (padrão 1)
 	IsBoss: boolean?,
+}
+
+-- Entrada do sorteio de inimigos de cada onda (Fase 3).
+export type WavePoolEntry = {
+	EnemyId: string,
+	MinWave: number, -- primeira onda em que o inimigo pode nascer
+	Weight: number, -- peso do sorteio na MinWave
+	WeightPerWave: number, -- quanto o peso muda a cada onda depois da MinWave (mínimo 0,5)
+}
+
+-- Um golpe de inimigo. A IA sorteia entre os golpes do inimigo pelo Weight.
+-- Windup ≈ 47% do total (Windup + Recovery): a animação do cliente assume essa proporção.
+export type EnemyAttackProfile = {
+	Name: string,
+	Weight: number,
+	DamageMultiplier: number, -- sobre o dano do inimigo já escalado pela onda
+	Windup: number, -- segundos entre o início do golpe e o dano (janela de esquiva e parry)
+	Recovery: number, -- segundos de recuperação depois do dano
+	RadiusBonus: number, -- somado ao AttackRange para formar o raio do golpe
+	MinDot: number, -- cone do golpe (-1 = círculo completo)
+	Knockback: number?,
+	Heavy: boolean?,
+	Shockwave: boolean?, -- desenha o anel de impacto no chão
 }
 
 local CLASSES: { [string]: ClassConfig } = {
@@ -54,6 +79,7 @@ local CLASSES: { [string]: ClassConfig } = {
 		Id = "Knight",
 		DisplayName = "Cavaleiro",
 		Role = "Tanque",
+		Color = Color3.fromRGB(58, 98, 170),
 		WeaponName = "Espada Longa Arcana",
 		MaxHealth = 145,
 		MaxStamina = 110,
@@ -79,6 +105,7 @@ local CLASSES: { [string]: ClassConfig } = {
 		Id = "Berserker",
 		DisplayName = "Berserker",
 		Role = "Dano Pesado",
+		Color = Color3.fromRGB(150, 44, 52),
 		WeaponName = "Machado Duplo Pesado",
 		MaxHealth = 135,
 		MaxStamina = 115,
@@ -104,6 +131,7 @@ local CLASSES: { [string]: ClassConfig } = {
 		Id = "Assassin",
 		DisplayName = "Assassino",
 		Role = "Agilidade",
+		Color = Color3.fromRGB(112, 70, 190),
 		WeaponName = "Adagas Duplas Rúnicas",
 		MaxHealth = 105,
 		MaxStamina = 130,
@@ -129,6 +157,7 @@ local CLASSES: { [string]: ClassConfig } = {
 		Id = "Barbarian",
 		DisplayName = "Bárbaro",
 		Role = "Pressão",
+		Color = Color3.fromRGB(186, 118, 54),
 		WeaponName = "Maça com Espinhos",
 		MaxHealth = 140,
 		MaxStamina = 125,
@@ -189,6 +218,7 @@ local ENEMIES: { [string]: EnemyConfig } = {
 		AttackCooldown = 1.6,
 		GoldReward = 40,
 		ScoreReward = 140,
+		Scale = 1.15,
 	},
 	FacelessGiant = {
 		Id = "FacelessGiant",
@@ -201,6 +231,7 @@ local ENEMIES: { [string]: EnemyConfig } = {
 		AttackCooldown = 2.1,
 		GoldReward = 65,
 		ScoreReward = 220,
+		Scale = 1.8,
 	},
 	FlameDemonBoss = {
 		Id = "FlameDemonBoss",
@@ -213,6 +244,7 @@ local ENEMIES: { [string]: EnemyConfig } = {
 		AttackCooldown = 1.7,
 		GoldReward = 200,
 		ScoreReward = 750,
+		Scale = 2.6, -- mais que isso e a diferença de altura entre os centros estoura Combat.HitVerticalReach
 		IsBoss = true,
 	},
 }
@@ -221,20 +253,43 @@ local GameConfig = {}
 
 GameConfig.DefaultClass = "Knight"
 GameConfig.DefaultMode = "Lobby" -- modos: "Lobby", "PvE", "PvP"
+-- Cor de cada modo: plataformas de nascimento (ArenasBuilder) e botões/etiquetas do HUD.
+GameConfig.ModeColors = {
+	Lobby = Color3.fromRGB(90, 145, 210),
+	PvE = Color3.fromRGB(110, 190, 120),
+	PvP = Color3.fromRGB(220, 140, 50),
+} :: { [string]: Color3 }
 GameConfig.ClassOrder = { "Knight", "Berserker", "Assassin", "Barbarian" }
 GameConfig.Classes = CLASSES
 GameConfig.Enemies = ENEMIES
-GameConfig.WaveEnemyPool = { "SkeletonSoldier", "ShieldedSoldier", "BlackArmoredKnight", "FacelessGiant" }
 GameConfig.BossId = "FlameDemonBoss"
 
 -- Posições e tempos do mundo (nomes mantidos do pacote original).
+-- Os três pontos são os CENTROS das áreas (x e z valem; a altura vem de Arenas.GroundY).
 GameConfig.ArenaPositions = {
 	LobbySpawn = Vector3.new(0, 6, 0),
 	PvESpawn = Vector3.new(-140, 6, 0),
 	PvPSpawn = Vector3.new(160, 6, 0),
-	TransitionTimeout = 8,
-	NextWaveDelay = 8,
+	TransitionTimeout = 8, -- quem morre no PvE volta ao Lobby depois de tantos segundos
+	NextWaveDelay = 8, -- pausa entre o fim de uma onda e a seguinte
 	BossEveryNWaves = 5,
+}
+
+-- Geometria das áreas construídas pelo ArenasBuilder (Fase 3).
+GameConfig.Arenas = {
+	GroundY = 1, -- altura do topo dos pisos (o Baseplate padrão termina em y = 0)
+	Lobby = { Size = 64, WallHeight = 12 },
+	PvE = { Size = 120, WallHeight = 11 },
+	PvP = { Size = 96, WallHeight = 14 },
+}
+
+-- Tags (CollectionService) dos pontos de nascimento: quem monta uma arena à mão no Studio
+-- só precisa marcar os próprios pontos com estas tags.
+GameConfig.Tags = {
+	LobbySpawn = "Ironbound_LobbySpawn",
+	PvESpawn = "Ironbound_PvESpawn",
+	PvPSpawn = "Ironbound_PvPSpawn",
+	EnemySpawn = "Ironbound_EnemySpawn",
 }
 
 GameConfig.Waves = {
@@ -242,6 +297,94 @@ GameConfig.Waves = {
 	MaxEnemyCount = 10,
 	HealthScalingPerWave = 0.14, -- +14% de vida por onda
 	DamageScalingPerWave = 0.08, -- +8% de dano por onda
+	ExtraPlayerCount = 2, -- +2 inimigos por jogador além do primeiro
+	ExtraPlayerHealth = 0.25, -- +25% de vida por jogador além do primeiro
+	MaxAlive = 16, -- teto de inimigos vivos ao mesmo tempo
+	StartDelay = 4, -- primeira onda: segundos depois de o primeiro jogador entrar
+	SpawnInterval = 0.35, -- intervalo entre os nascimentos de uma mesma onda
+	BossEscort = 4, -- acompanhantes do chefe nas ondas de chefe
+	ResetGrace = 6, -- sem nenhum jogador vivo nesse tempo, a partida reinicia na onda 1
+	RewardScalingPerWave = 0.06, -- +6% de ouro e pontos por onda
+	CorpseLifetime = 3, -- segundos até o corpo do inimigo sumir
+	NameplateDistance = 80, -- distância máxima em que a barrinha de vida do inimigo aparece
+	Pool = {
+		{ EnemyId = "SkeletonSoldier", MinWave = 1, Weight = 6, WeightPerWave = -0.4 },
+		{ EnemyId = "ShieldedSoldier", MinWave = 2, Weight = 3, WeightPerWave = 0.1 },
+		{ EnemyId = "BlackArmoredKnight", MinWave = 3, Weight = 2, WeightPerWave = 0.35 },
+		{ EnemyId = "FacelessGiant", MinWave = 4, Weight = 1, WeightPerWave = 0.3 },
+	} :: { WavePoolEntry },
+}
+
+-- Inteligência dos inimigos (EnemyAI). Tempos em segundos, distâncias em studs.
+GameConfig.EnemyAI = {
+	TickInterval = 0.2, -- de quanto em quanto tempo a IA decide
+	RetargetInterval = 0.6,
+	RetargetBias = 0.75, -- só troca de alvo se o novo estiver a menos de 75% da distância do atual
+	MaxAttackersPerTarget = 3, -- quantos inimigos atacam o mesmo jogador ao mesmo tempo; o resto espera
+	HoldDistanceBonus = 3.5, -- quem espera fica a AttackRange + isto
+	ApproachFactor = 0.85, -- para de andar ao chegar a 85% do alcance de ataque
+	AttackJitter = 0.35, -- atraso aleatório (0 a isto) entre um golpe e o próximo
+	SeparationRadius = 5, -- inimigos mais perto que isto se afastam uns dos outros
+	SeparationWeight = 1.8,
+	PathInterval = 1.25, -- intervalo mínimo entre dois cálculos de caminho do mesmo inimigo
+	PathMaxPerTick = 2, -- cálculos de caminho permitidos por rodada da IA (todos os inimigos juntos)
+	WaypointReach = 3.5,
+	StuckTime = 1.2, -- sem sair do lugar por tanto tempo, pula e recalcula o caminho
+	StuckDistance = 1,
+	FallY = -30, -- abaixo desta altura o inimigo é eliminado
+	BossEnrageHealth = 0.5, -- o chefe enfurece abaixo de 50% da vida
+	BossEnrageCooldown = 0.7, -- multiplica o intervalo entre golpes
+	BossEnrageDamage = 1.15,
+}
+
+-- Golpes de cada inimigo (a IA sorteia pelo Weight). Veja EnemyAttackProfile.
+GameConfig.EnemyAttacks = {
+	SkeletonSoldier = {
+		{ Name = "Corte", Weight = 1, DamageMultiplier = 1, Windup = 0.5, Recovery = 0.55, RadiusBonus = 0.8, MinDot = 0.3 },
+	},
+	ShieldedSoldier = {
+		{ Name = "Escudada", Weight = 1, DamageMultiplier = 1, Windup = 0.6, Recovery = 0.7, RadiusBonus = 0.8, MinDot = 0.3, Knockback = 26 },
+	},
+	BlackArmoredKnight = {
+		{ Name = "Corte rápido", Weight = 3, DamageMultiplier = 0.9, Windup = 0.4, Recovery = 0.5, RadiusBonus = 1, MinDot = 0.25 },
+		{ Name = "Golpe pesado", Weight = 2, DamageMultiplier = 1.5, Windup = 0.75, Recovery = 0.8, RadiusBonus = 1.2, MinDot = 0.2, Heavy = true },
+	},
+	FacelessGiant = {
+		{ Name = "Pancada", Weight = 1, DamageMultiplier = 1, Windup = 0.8, Recovery = 0.9, RadiusBonus = 1.5, MinDot = 0, Heavy = true, Knockback = 40 },
+	},
+	FlameDemonBoss = {
+		{ Name = "Varredura", Weight = 3, DamageMultiplier = 0.8, Windup = 0.5, Recovery = 0.6, RadiusBonus = 2, MinDot = -0.2 },
+		{ Name = "Espadada flamejante", Weight = 2, DamageMultiplier = 1.4, Windup = 0.85, Recovery = 0.9, RadiusBonus = 1.5, MinDot = 0.1, Heavy = true },
+		{
+			Name = "Impacto no chão",
+			Weight = 2,
+			DamageMultiplier = 1.2,
+			Windup = 1,
+			Recovery = 1.1,
+			RadiusBonus = 4,
+			MinDot = -1,
+			Heavy = true,
+			Shockwave = true,
+			Knockback = 48,
+		},
+	},
+} :: { [string]: { EnemyAttackProfile } }
+
+-- PvP (Fase 3).
+GameConfig.PvP = {
+	RespawnDelay = 2.5, -- renascimento rápido de propósito
+	KillsToWin = 10, -- quem chega a tantos abates numa rodada vence e leva PvPWins
+	RoundResetDelay = 5, -- pausa antes de zerar o placar da rodada
+	LeaveLockSeconds = 8, -- depois de apanhar de outro jogador, não dá para fugir para o Lobby por este tempo
+}
+
+-- Nascimento e troca de modo (SpawnService).
+GameConfig.Spawning = {
+	JoinWaitTimeout = 45, -- espera pelos dados do jogador antes de largá-lo no Lobby assim mesmo
+	LobbyRespawnDelay = 2, -- quem cai no Lobby (ou some do mapa) renasce depois de tantos segundos
+	ModeChangeCooldown = 1, -- tempo mínimo entre duas trocas de modo do mesmo jogador
+	FarSnapDistance = 30, -- se o personagem nasceu mais longe que isto do ponto escolhido, é levado até ele
+	SpawnJitter = 8, -- no PvP, "sorte" somada à distância dos inimigos para o ponto não ser sempre o mesmo
 }
 
 -- Tempos em segundos. Valores do pacote original, só que num lugar só.
@@ -330,6 +473,17 @@ GameConfig.Feedback = {
 GameConfig.Rewards = {
 	PvPKillGold = 35,
 	PvPKillScore = 120,
+	PvPWinGold = 150, -- bônus de quem vence a rodada
+	PvPWinScore = 500,
+	PvEAssistFraction = 0.5, -- quem ajudou a matar (sem dar o golpe final) leva 50%
+	WaveClearGoldBase = 20, -- ouro por onda concluída = base + onda × por onda
+	WaveClearGoldPerWave = 5,
+	WaveClearScoreBase = 100,
+	WaveClearScorePerWave = 25,
+	BossBonusGold = 150, -- bônus extra por derrotar o chefe, somado à recompensa dele
+	BossBonusScore = 500,
+	AntiFarmWindow = 90, -- segundos
+	AntiFarmMaxKills = 3, -- do 4º abate do mesmo alvo em 90 s em diante, o PvP não rende nada
 }
 
 -- Quanto tempo cada habilidade prende o personagem (segundos). Padrão: Combat.SkillLock.

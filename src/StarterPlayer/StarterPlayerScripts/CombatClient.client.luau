@@ -23,7 +23,7 @@ local GameConfig = require(ReplicatedStorage:WaitForChild("Modules"):WaitForChil
 local C = GameConfig.Combat
 local FB = GameConfig.Feedback
 
-local player = Players.LocalPlayer
+local player = Players.LocalPlayer :: Player -- num LocalScript nunca é nil
 local remotes = ReplicatedStorage:WaitForChild("IronboundRemotes")
 local actionRemote = remotes:WaitForChild("CombatAction") :: RemoteEvent
 local feedbackRemote = remotes:WaitForChild("CombatFeedback") :: RemoteEvent
@@ -157,7 +157,9 @@ local ANIMS: { [string]: { Key } } = {
 	Heavy = { idleKey(0), key(0.25, 3, 0.2, 0), key(0.4, 0.5, 0, 0), idleKey(1) },
 	Skill = { idleKey(0), key(0.25, 2.6, 0, 0), key(0.45, 1.3, 0, 0), idleKey(1) },
 }
-ANIMS.Enemy = ANIMS.Heavy
+-- Golpe dos inimigos: o impacto cai em ~47% do tempo total (os perfis de ataque mantêm
+-- o windup perto dessa fração do total), então a descida do braço coincide com o dano.
+ANIMS.Enemy = { idleKey(0), key(0.36, 2.9, 0.2, 0), key(0.47, 0.5, 0, 0), key(0.62, 0.8, 0, 0), idleKey(1) }
 
 local weakMotors = setmetatable({} :: { [Model]: Motors }, { __mode = "k" })
 local weakActive = setmetatable({} :: { [Model]: Active }, { __mode = "k" })
@@ -243,6 +245,99 @@ local function playSwing(character: Model, name: string, duration: number)
 	end
 end
 
+---------------------------------------------------------------- inimigos (Fase 3): golpe, escudo e passada
+
+-- Lista guardada por eventos de ChildAdded/ChildRemoved: nada de GetChildren() a cada quadro.
+local enemyList: { Model } = {}
+local LEFT_ARM_IDLE = 0.25 -- braço livre, levemente à frente
+local LEFT_ARM_GUARD = 1.05 -- braço do escudo, erguido à frente
+local GAIT_AMPLITUDE = 0.75 -- radianos de balanço das pernas na velocidade máxima
+local GAIT_FULL_SPEED = 10 -- studs/s em que as pernas chegam à amplitude máxima
+
+type Legs = { Right: Joint, Left: Joint }
+local weakLegs = setmetatable({} :: { [Model]: Legs }, { __mode = "k" })
+local gaitPhase = setmetatable({} :: { [Model]: number }, { __mode = "k" })
+
+local function getLegs(model: Model): Legs?
+	local cached = weakLegs[model]
+	if cached then
+		return cached
+	end
+	local torso = model:FindFirstChild("Torso")
+	if not torso then
+		return nil
+	end
+	local right = makeJoint(torso:FindFirstChild("Right Hip"))
+	local left = makeJoint(torso:FindFirstChild("Left Hip"))
+	if not right or not left then
+		return nil
+	end
+	local entry: Legs = { Right = right, Left = left }
+	weakLegs[model] = entry
+	return entry
+end
+
+local function animateEnemy(model: Model, now: number, dt: number)
+	local motors = getMotors(model)
+	if not motors then
+		return
+	end
+	local pitch, yaw, roll = IDLE[1], IDLE[2], IDLE[3]
+	local act = weakActive[model]
+	if act then
+		local t = (now - act.Start) / act.Duration
+		if t >= 1 then
+			weakActive[model] = nil
+		else
+			pitch, yaw, roll = sample(act.Keys, t)
+		end
+	end
+	setPose(motors.Right, pitch, yaw, roll, false)
+	if motors.Left then
+		local guard = model:GetAttribute("BlocksFrontal") == true
+		setPose(motors.Left, if guard then LEFT_ARM_GUARD else LEFT_ARM_IDLE, 0, 0, true)
+	end
+
+	local legs = getLegs(model)
+	local root = model:FindFirstChild("HumanoidRootPart")
+	if legs and root and root:IsA("BasePart") then
+		local v = root.AssemblyLinearVelocity
+		local speed = Vector3.new(v.X, 0, v.Z).Magnitude
+		local scale = (model:GetAttribute("Scale") :: number?) or 1
+		local phase = (gaitPhase[model] or 0) + dt * speed * 0.55 / scale
+		gaitPhase[model] = phase
+		local swing = math.sin(phase) * math.min(1, speed / GAIT_FULL_SPEED) * GAIT_AMPLITUDE
+		setPose(legs.Right, swing, 0, 0, false)
+		setPose(legs.Left, -swing, 0, 0, false)
+	end
+end
+
+local function trackEnemies(folder: Instance)
+	for _, child in folder:GetChildren() do
+		if child:IsA("Model") then
+			table.insert(enemyList, child)
+		end
+	end
+	folder.ChildAdded:Connect(function(child: Instance)
+		if child:IsA("Model") then
+			table.insert(enemyList, child)
+		end
+	end)
+	folder.ChildRemoved:Connect(function(child: Instance)
+		local i = table.find(enemyList, child :: Model)
+		if i then
+			table.remove(enemyList, i)
+		end
+	end)
+end
+
+task.spawn(function()
+	local folder = Workspace:WaitForChild("ActiveEnemies", 60)
+	if folder then
+		trackEnemies(folder)
+	end
+end)
+
 -- PreSimulation roda depois do Animator: a pose vence a animação padrão do avatar
 RunService.PreSimulation:Connect(function(dt: number)
 	local now = os.clock()
@@ -270,6 +365,11 @@ RunService.PreSimulation:Connect(function(dt: number)
 					setPose(motors.Left, pitch, yaw, roll, true)
 				end
 			end
+		end
+	end
+	for _, enemy in enemyList do
+		if enemy.Parent then
+			animateEnemy(enemy, now, dt)
 		end
 	end
 end)

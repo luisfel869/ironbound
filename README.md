@@ -10,20 +10,33 @@ Jogo de ação medieval no Roblox, em Luau `--!strict`. Os arquivos espelham o E
 | `src/ServerScriptService/Combat/CombatService.luau` | `ServerScriptService.Combat.CombatService` (ModuleScript) |
 | `src/ServerScriptService/Combat/CombatServer.server.luau` | `ServerScriptService.Combat.CombatServer` (Script) |
 | `src/ServerScriptService/Combat/WeaponVisualsServer.server.luau` | `ServerScriptService.Combat.WeaponVisualsServer` (Script) |
+| `src/ServerScriptService/Combat/RewardService.luau` | `ServerScriptService.Combat.RewardService` (ModuleScript) |
+| `src/ServerScriptService/Combat/PvPAndRewardsManager.server.luau` | `ServerScriptService.Combat.PvPAndRewardsManager` (Script) |
+| `src/ServerScriptService/World/HudNotifier.luau` | `ServerScriptService.World.HudNotifier` (ModuleScript) |
+| `src/ServerScriptService/World/WaveLogic.luau` | `ServerScriptService.World.WaveLogic` (ModuleScript) |
+| `src/ServerScriptService/World/SpawnService.luau` | `ServerScriptService.World.SpawnService` (ModuleScript) |
+| `src/ServerScriptService/World/EnemyFactory.luau` | `ServerScriptService.World.EnemyFactory` (ModuleScript) |
+| `src/ServerScriptService/World/EnemyAI.luau` | `ServerScriptService.World.EnemyAI` (ModuleScript) |
+| `src/ServerScriptService/World/ArenasBuilder.server.luau` | `ServerScriptService.World.ArenasBuilder` (Script) |
+| `src/ServerScriptService/World/WaveManager.server.luau` | `ServerScriptService.World.WaveManager` (Script) |
 | `src/StarterPlayer/StarterPlayerScripts/CombatClient.client.luau` | `StarterPlayer.StarterPlayerScripts.CombatClient` (LocalScript) |
+| `src/StarterPlayer/StarterPlayerScripts/IronboundHUD.client.luau` | `StarterPlayer.StarterPlayerScripts.IronboundHUD` (LocalScript) |
 
 Instâncias sem código, criadas no Studio:
 
 - `ReplicatedStorage.SoundBank`: HitLight, HitHeavy, Block, Parry, GuardBreak, Dash, Skill e Death, mais 12 vozes `Voice_<Classe>_<Skill|Parry|GuardBreak>` (todos ainda sem SoundId; sem áudio, a fala aparece em balão de texto)
-- `ReplicatedStorage.IronboundRemotes`: SelectClass, SelectMode, CombatAction, CombatFeedback e CombatMove (RemoteEvents)
+- `ReplicatedStorage.IronboundRemotes`: SelectClass, SelectMode, CombatAction, CombatFeedback, CombatMove e HudMessage (RemoteEvents; o HudMessage só vai do servidor para o cliente)
+- `Players.CharacterAutoLoads` desligado: todo nascimento passa pelo SpawnService
+
+Criadas pelos scripts quando o servidor sobe (não precisam existir no Studio): as áreas `Workspace.LobbyArea`, `Workspace.ArenaPvE` e `Workspace.ArenaPvP` (ArenasBuilder), a pasta `Workspace.ActiveEnemies` (EnemyFactory) e a pasta `ReplicatedStorage.IronboundState`, com o estado que o HUD lê (HudNotifier).
 
 O `default.project.json` deixa o projeto pronto para o Rojo, caso um dia você queira sincronizar pelo editor de código.
 
 ## Fases
 
 1. Dados e configuração: feita
-2. Combate, vozes e armas: feita (falta só o seu playtest)
-3. Arenas, ondas, recompensas e HUD
+2. Combate, vozes e armas: feita
+3. Arenas, ondas, recompensas e HUD: feita (falta só o seu playtest)
 4. Visual 3D, UI e showcase
 
 ## Controles
@@ -35,6 +48,8 @@ O `default.project.json` deixa o projeto pronto para o Rojo, caso um dia você q
 | Bloquear (segure) | F | B | Def |
 | Dash | Q ou Shift esquerdo | R1 | Dash |
 | Habilidade da classe | E | A | Hab |
+| Pular | Espaço | L1 | pular |
+| Menu do Lobby | M | botão Menu na tela | botão Menu |
 
 Apertar o bloqueio no instante certo é o Parry Perfeito (a janela muda por classe). O clique feito até 0,25 s antes de a ação anterior terminar fica guardado e sai na hora certa.
 
@@ -48,7 +63,6 @@ Apertar o bloqueio no instante certo é o Parry Perfeito (a janela muda por clas
 - O cliente é dono do próprio movimento (dash, pulo do Berserker, investida, knockback). Nos inimigos o servidor aplica a força.
 - A força de movimento é finita (`MoveForcePerMass`). Força infinita lançava o corpo contra paredes e inimigos.
 - A pose e o golpe do braço funcionam com avatar de rig clássico (Motor6D) e de rig novo (AnimationConstraint).
-- Para testar sem Fase 3: registre um alvo com `CombatService.RegisterEnemy(modelo, config)`.
 
 ### Limites conhecidos
 
@@ -66,3 +80,57 @@ Apertar o bloqueio no instante certo é o Parry Perfeito (a janela muda por clas
 - Place nunca salvo no Roblox roda em modo offline: o jogo funciona, mas nada é salvo.
 - `SelectedMode` é só da sessão: todo jogador entra no Lobby.
 - A classe só pode ser trocada no Lobby.
+
+## Mundo e modos
+
+- Três áreas montadas em blocos pelo ArenasBuilder: Lobby (placa de treino e estandartes das classes), Arena PvE de ruínas (pilares, arcos, muretas, colunas caídas) e Arena PvP de masmorra (caixotes, pilares, oito pontos de nascimento). Os modelos de verdade vêm na Fase 4.
+- Quem decide onde cada um nasce é o servidor (SpawnService). O cliente só pede o modo pelo `SelectMode`; troca proibida é desfeita.
+- Todo jogador entra no Lobby. Morreu no PvE: volta ao Lobby em 8 s. Morreu no PvP: renasce no PvP em 2,5 s, no ponto mais longe dos adversários.
+- Quem apanhou de outro jogador nos últimos 8 s não consegue sair do PvP.
+- Pontos de nascimento são SpawnLocations com as tags de `GameConfig.Tags`: dá para montar uma arena à mão no Studio e só marcar os pontos.
+
+## Ondas (PvE)
+
+- Começa 4 s depois que o primeiro jogador entra no PvE; 8 s de pausa entre ondas.
+- Inimigos por onda: 3 + número da onda (máximo 10), +2 por jogador a mais, nunca mais de 16 vivos. Vida +14% e dano +8% por onda; +25% de vida por jogador a mais.
+- Sorteio por peso: Soldado Esqueleto desde a onda 1, Soldado com Escudo a partir da 2, Cavaleiro de Armadura Negra da 3, Gigante Sem Rosto da 4.
+- A cada 5 ondas: Senhor Demônio Flamejante com 4 acompanhantes, barra própria no HUD e golpe de impacto no chão. Abaixo de 50% da vida ele enfurece: bate 15% mais forte e 30% mais rápido.
+- IA única para todos os inimigos (EnemyAI): no máximo 3 atacam o mesmo jogador, os outros esperam em volta; desviam de obstáculos com pathfinding e pulam quando travam.
+- Ninguém vivo no PvE por 6 s: a partida volta para a onda 1.
+
+## Recompensas
+
+- Abate no PvE: ouro e pontos do inimigo (+6% por onda). Quem deu o golpe final leva tudo; quem só ajudou leva 50%. O chefe vale 150 de ouro e 500 pontos a mais.
+- Onda concluída: 20 + 5 × onda de ouro e 100 + 25 × onda de pontos para quem está vivo. A maior onda concluída vira o recorde (`HighestWave`).
+- Abate no PvP: 35 de ouro, 120 pontos e +1 em `PvPKills`, só para quem derrubou.
+- Rodada do PvP: o primeiro a 10 abates vence (150 de ouro, 500 pontos, +1 em `PvPWins`); 5 s depois o placar zera. Sair do PvP zera os seus abates da rodada.
+- Anti-farm: do 4º abate no mesmo jogador em 90 s em diante, nada conta (nem prêmio, nem rodada).
+
+## HUD
+
+- Status: classe, modo, ouro e pontos (com "+N" quando sobem), vida, postura e estamina. No PC fica embaixo no centro; no celular, no canto de cima.
+- Topo: onda e contagem no PvE, placar da rodada no PvP, e a barra do chefe.
+- Avisos curtos, faixas grandes (onda, chefe, rodada) e tela de queda com contagem.
+- Menu do Lobby: as 4 classes com atributos comparados, Entrar PvE, Entrar PvP e Como jogar (abre sozinho na primeira vez).
+- No celular, os botões de combate somem enquanto um menu está aberto.
+
+## Testes no Studio
+
+Atributos que só funcionam no Studio (mude no painel Propriedades durante o Play, no lado do servidor):
+
+| Script | Atributo | O que faz |
+| --- | --- | --- |
+| `World.WaveManager` | `QA_SetWave` = número | pula para a onda pedida (5 = chefe) |
+| `World.WaveManager` | `QA_KillAll` = true | mata todos os inimigos vivos |
+| `World.WaveManager` | `QA_Reset` = true | volta para a onda 1 |
+| `World.WaveManager` | `QA_Status` | mostra fase, onda e contagens |
+| `Combat.PvPAndRewardsManager` | `QA_RoundKill` = nome (ou `*`) | soma um abate de rodada no PvP |
+| `Combat.PvPAndRewardsManager` | `QA_LastKill` | resume o último abate tratado |
+
+## Limites conhecidos da Fase 3
+
+- Os inimigos perseguem sempre o jogador mais perto; quem espera a vez não troca de alvo para liberar espaço.
+- Sair do PvE não tem trava: voltar ao Lobby no meio da onda funciona como fuga (e cura).
+- No PvP, só quem derrubou ganha; ajuda não rende nada. O anti-farm é simples (por par de jogadores).
+- Morrer no PvE leva ao Lobby; não há renascimento dentro da arena.
+- Os corpos dos inimigos são blocos até a Fase 4 (Blender).

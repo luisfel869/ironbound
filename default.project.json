@@ -14,7 +14,8 @@
         "SelectMode": { "$className": "RemoteEvent" },
         "CombatAction": { "$className": "RemoteEvent" },
         "CombatFeedback": { "$className": "RemoteEvent" },
-        "CombatMove": { "$className": "RemoteEvent" }
+        "CombatMove": { "$className": "RemoteEvent" },
+        "HudMessage": { "$className": "RemoteEvent" }
       }
     },
     "ServerScriptService": {
@@ -24,6 +25,9 @@
       },
       "Combat": {
         "$path": "src/ServerScriptService/Combat"
+      },
+      "World": {
+        "$path": "src/ServerScriptService/World"
       }
     },
     "StarterPlayer": {
