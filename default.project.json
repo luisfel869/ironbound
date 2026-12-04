@@ -1,0 +1,24 @@
+{
+  "name": "IRONBOUND",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "$ignoreUnknownInstances": true,
+      "Modules": {
+        "$path": "src/ReplicatedStorage/Modules"
+      },
+      "IronboundRemotes": {
+        "$className": "Folder",
+        "$ignoreUnknownInstances": true,
+        "SelectClass": { "$className": "RemoteEvent" },
+        "SelectMode": { "$className": "RemoteEvent" }
+      }
+    },
+    "ServerScriptService": {
+      "$ignoreUnknownInstances": true,
+      "Data": {
+        "$path": "src/ServerScriptService/Data"
+      }
+    }
+  }
+}
