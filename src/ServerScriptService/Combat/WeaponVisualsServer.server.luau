@@ -4,14 +4,20 @@
 	ServerScriptService.Combat.WeaponVisualsServer
 
 	Monta a arma da classe escolhida na mão do personagem (só visual, sem colisão).
+	- Modelo 3D (Fase 4): ServerStorage.IronboundAssets.Weapons.<Classe>, um Model com
+	  um Part "Handle" no ponto de pega (a lâmina aponta para -Z do Handle) e os
+	  attachments TrailStart/TrailEnd no Handle. Luzes e partículas do modelo vêm junto.
+	- Sem o modelo da classe, monta a arma de blocos (SPECS) como antes.
 	- Handle invisível preso à mão por Weld usando o RightGripAttachment.
 	- Demais peças presas ao Handle por Weld.
 	- Trail ligado só enquanto o atributo CombatState do personagem == "Attacking".
 	- Atributo WeaponClass no personagem (o cliente usa para a pose de espera).
+	- Atributo WeaponVisual na arma: "Mesh" (modelo 3D) ou "Parts" (blocos).
 ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerStorage = game:GetService("ServerStorage")
 
 local GameConfig = require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("GameConfig"))
 
@@ -111,30 +117,113 @@ local function gripCFrame(hand: BasePart, right: boolean): CFrame
 	return CFrame.new(0, -1, 0) * CFrame.Angles(math.rad(-90), 0, 0)
 end
 
-local function ghost(part: BasePart)
+local function ghost(part: BasePart, keepShadow: boolean?)
 	part.CanCollide = false
 	part.CanQuery = false
 	part.CanTouch = false
 	part.Massless = true
-	part.CastShadow = false
+	if not keepShadow then
+		part.CastShadow = false
+	end
 	part.Anchored = false
 end
 
+-- prende o Handle (ponto de pega) na mão
+local function weldToHand(handle: BasePart, hand: BasePart, right: boolean)
+	handle.CFrame = hand.CFrame
+	local weld = Instance.new("Weld")
+	weld.Name = "GripWeld"
+	weld.Part0 = hand
+	weld.Part1 = handle
+	weld.C0 = gripCFrame(hand, right)
+	weld.C1 = CFrame.Angles(-GRIP_TILT, 0, 0)
+	weld.Parent = handle
+end
+
+local function newTrail(handle: BasePart, a0: Attachment, a1: Attachment, color: Color3): Trail
+	local trail = Instance.new("Trail")
+	trail.Name = "WeaponTrail"
+	trail.Attachment0 = a0
+	trail.Attachment1 = a1
+	trail.Lifetime = 0.22
+	trail.MinLength = 0.05
+	trail.FaceCamera = true
+	trail.LightEmission = 0.6
+	trail.Color = ColorSequence.new(color)
+	trail.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.15),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	trail.Enabled = false
+	trail.Parent = handle
+	return trail
+end
+
+-- modelo 3D da classe, se existir e tiver Handle
+local function getTemplate(classId: string): Model?
+	local assets = ServerStorage:FindFirstChild("IronboundAssets")
+	local weapons = assets and assets:FindFirstChild("Weapons")
+	local template = weapons and weapons:FindFirstChild(classId)
+	if template and template:IsA("Model") then
+		local handle = template:FindFirstChild("Handle")
+		if handle and handle:IsA("BasePart") then
+			return template
+		end
+	end
+	return nil
+end
+
+-- copia o modelo 3D e prende cada peça ao Handle na mesma posição relativa
+local function buildFromTemplate(container: Model, hand: BasePart, right: boolean, template: Model, color: Color3, suffix: string): { Trail }
+	local copy = template:Clone()
+	copy.Name = template.Name .. suffix
+	local found = copy:FindFirstChild("Handle")
+	if not found or not found:IsA("BasePart") then
+		copy:Destroy()
+		return {}
+	end
+	local handle: BasePart = found
+	for _, d in copy:GetDescendants() do
+		if d:IsA("LuaSourceContainer") or d:IsA("JointInstance") or d:IsA("WeldConstraint") then
+			d:Destroy()
+		end
+	end
+
+	local base = handle.CFrame
+	ghost(handle)
+	weldToHand(handle, hand, right)
+	for _, d in copy:GetDescendants() do
+		if d:IsA("BasePart") and d ~= handle then
+			local offset = base:ToObjectSpace(d.CFrame)
+			ghost(d, true)
+			d.CFrame = handle.CFrame * offset
+			local w = Instance.new("Weld")
+			w.Part0 = handle
+			w.Part1 = d
+			w.C0 = offset
+			w.Parent = d
+		end
+	end
+
+	local trails: { Trail } = {}
+	local a0 = handle:FindFirstChild("TrailStart")
+	local a1 = handle:FindFirstChild("TrailEnd")
+	if a0 and a0:IsA("Attachment") and a1 and a1:IsA("Attachment") then
+		table.insert(trails, newTrail(handle, a0, a1, color))
+	end
+	copy.Parent = container
+	return trails
+end
+
+-- arma de blocos (reserva quando falta o modelo 3D)
 local function buildOne(container: Model, hand: BasePart, right: boolean, spec: WeaponSpec, suffix: string): { Trail }
 	local handle = Instance.new("Part")
 	handle.Name = "Handle" .. suffix
 	handle.Size = Vector3.new(0.4, 0.4, 0.4)
 	handle.Transparency = 1
 	ghost(handle)
-	handle.CFrame = hand.CFrame
+	weldToHand(handle, hand, right)
 	handle.Parent = container
-
-	local weld = Instance.new("Weld")
-	weld.Part0 = hand
-	weld.Part1 = handle
-	weld.C0 = gripCFrame(hand, right)
-	weld.C1 = CFrame.Angles(-GRIP_TILT, 0, 0)
-	weld.Parent = handle
 
 	for _, ps in spec.Parts do
 		local part = Instance.new("Part")
@@ -163,23 +252,7 @@ local function buildOne(container: Model, hand: BasePart, right: boolean, spec: 
 	a1.Name = "TrailEnd"
 	a1.Position = spec.TrailTo
 	a1.Parent = handle
-
-	local trail = Instance.new("Trail")
-	trail.Name = "WeaponTrail"
-	trail.Attachment0 = a0
-	trail.Attachment1 = a1
-	trail.Lifetime = 0.22
-	trail.MinLength = 0.05
-	trail.FaceCamera = true
-	trail.LightEmission = 0.6
-	trail.Color = ColorSequence.new(spec.TrailColor)
-	trail.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.15),
-		NumberSequenceKeypoint.new(1, 1),
-	})
-	trail.Enabled = false
-	trail.Parent = handle
-	return { trail }
+	return { newTrail(handle, a0, a1, spec.TrailColor) }
 end
 
 local function buildWeapon(character: Model, classId: string)
@@ -198,11 +271,20 @@ local function buildWeapon(character: Model, classId: string)
 	container.Name = WEAPON_NAME
 	container:SetAttribute("WeaponName", cfg.WeaponName)
 
-	local trails = buildOne(container, hand, true, spec, "")
+	local template = getTemplate(cfg.Id)
+	container:SetAttribute("WeaponVisual", if template then "Mesh" else "Parts")
+	local function build(h: BasePart, right: boolean, suffix: string): { Trail }
+		if template then
+			return buildFromTemplate(container, h, right, template, spec.TrailColor, suffix)
+		end
+		return buildOne(container, h, right, spec, suffix)
+	end
+
+	local trails = build(hand, true, "")
 	if cfg.Id == "Assassin" then
 		local left = findHand(character, false)
 		if left then
-			for _, t in buildOne(container, left, false, spec, "_L") do
+			for _, t in build(left, false, "_L") do
 				table.insert(trails, t)
 			end
 		end

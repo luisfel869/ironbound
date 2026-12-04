@@ -27,6 +27,7 @@ Instâncias sem código, criadas no Studio:
 - `ReplicatedStorage.SoundBank`: HitLight, HitHeavy, Block, Parry, GuardBreak, Dash, Skill e Death, mais 12 vozes `Voice_<Classe>_<Skill|Parry|GuardBreak>` (todos ainda sem SoundId; sem áudio, a fala aparece em balão de texto)
 - `ReplicatedStorage.IronboundRemotes`: SelectClass, SelectMode, CombatAction, CombatFeedback, CombatMove e HudMessage (RemoteEvents; o HudMessage só vai do servidor para o cliente)
 - `Players.CharacterAutoLoads` desligado: todo nascimento passa pelo SpawnService
+- `ServerStorage.IronboundAssets.Weapons`: os modelos 3D das armas (Fase 4), um Model por classe (`Knight`, `Berserker`, `Assassin`, `Barbarian`). Veja "Armas 3D" abaixo.
 
 Criadas pelos scripts quando o servidor sobe (não precisam existir no Studio): as áreas `Workspace.LobbyArea`, `Workspace.ArenaPvE` e `Workspace.ArenaPvP` (ArenasBuilder), a pasta `Workspace.ActiveEnemies` (EnemyFactory) e a pasta `ReplicatedStorage.IronboundState`, com o estado que o HUD lê (HudNotifier).
 
@@ -37,7 +38,7 @@ O `default.project.json` deixa o projeto pronto para o Rojo, caso um dia você q
 1. Dados e configuração: feita
 2. Combate, vozes e armas: feita
 3. Arenas, ondas, recompensas e HUD: feita (falta só o seu playtest)
-4. Visual 3D, UI e showcase
+4. Visual 3D, UI e showcase: em andamento (armas 3D feitas)
 
 ## Controles
 
@@ -63,6 +64,24 @@ Apertar o bloqueio no instante certo é o Parry Perfeito (a janela muda por clas
 - O cliente é dono do próprio movimento (dash, pulo do Berserker, investida, knockback). Nos inimigos o servidor aplica a força.
 - A força de movimento é finita (`MoveForcePerMass`). Força infinita lançava o corpo contra paredes e inimigos.
 - A pose e o golpe do braço funcionam com avatar de rig clássico (Motor6D) e de rig novo (AnimationConstraint).
+
+### Armas 3D
+
+As armas foram geradas pelo gerador 3D do Studio a partir da folha de conceito e ficam em `ServerStorage.IronboundAssets.Weapons`. O `WeaponVisualsServer` copia o modelo da classe e prende na mão. Se o modelo de uma classe faltar, ele monta a arma de blocos de antes.
+
+| Classe | Arma | Peças | Asset gerado |
+| --- | --- | --- | --- |
+| Cavaleiro | Espada Longa Arcana | Blade, Hilt, BladeGlow (casca Neon), luz azul e faíscas | 73100531305843 |
+| Berserker | Machado Duplo Pesado | Mesh | 114971734272409 |
+| Assassino | Adagas Duplas Rúnicas (uma em cada mão) | Mesh, luz roxa e brilho das runas | 127334797588133 |
+| Bárbaro | Maça com Espinhos (cabeça repintada de ferro escuro) | Mesh | 92570598765786 |
+
+Como cada modelo é montado:
+
+- `Handle`: Part invisível no centro da empunhadura. A lâmina aponta para o -Z do Handle; a largura (guarda, lâminas do machado) fica no eixo Y.
+- `TrailStart` e `TrailEnd`: attachments no Handle. O rastro do golpe vai de um ao outro (ao longo da lâmina na espada e na adaga, de lado a lado da cabeça no machado e na maça).
+- Luzes e partículas dentro do modelo vão junto para a mão.
+- Para mudar o tamanho ou o ponto de pega, mexa no modelo no Studio (Handle e peças juntos). Não precisa mexer no código.
 
 ### Limites conhecidos
 
