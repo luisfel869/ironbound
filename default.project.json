@@ -11,13 +11,25 @@
         "$className": "Folder",
         "$ignoreUnknownInstances": true,
         "SelectClass": { "$className": "RemoteEvent" },
-        "SelectMode": { "$className": "RemoteEvent" }
+        "SelectMode": { "$className": "RemoteEvent" },
+        "CombatAction": { "$className": "RemoteEvent" },
+        "CombatFeedback": { "$className": "RemoteEvent" },
+        "CombatMove": { "$className": "RemoteEvent" }
       }
     },
     "ServerScriptService": {
       "$ignoreUnknownInstances": true,
       "Data": {
         "$path": "src/ServerScriptService/Data"
+      },
+      "Combat": {
+        "$path": "src/ServerScriptService/Combat"
+      }
+    },
+    "StarterPlayer": {
+      "$ignoreUnknownInstances": true,
+      "StarterPlayerScripts": {
+        "$path": "src/StarterPlayer/StarterPlayerScripts"
       }
     }
   }
