@@ -8,8 +8,16 @@
 	  • ArenaPvE   — ruínas de pedra para as ondas (pontos de nascimento dos inimigos e do chefe).
 	  • ArenaPvP   — arena fechada de masmorra, com oito pontos de nascimento na borda.
 
-	O jogo inteiro é de blocos de propósito: os modelos finais vêm do Blender na Fase 4, e quem
-	quiser montar uma arena à mão no Studio só precisa marcar os pontos de nascimento com as
+	A geometria de jogo é de blocos (colisão, cobertura e caminhos dos inimigos ficam previsíveis).
+	Fase 4, por cima dela:
+	  • materiais próprios (MaterialVariant em MaterialService: IB_CourtyardStone, IB_CastleWall,
+	    IB_RuinCobble, IB_RuinWall, IB_DungeonFloor, IB_DungeonBrick);
+	  • modelos de cenário em ServerStorage.IronboundAssets.Props (árvores secas, arcos, portões,
+	    caixotes, barris, entulho, braseiros e suportes de armas).
+	Sem eles no place, tudo volta aos blocos e cores da Fase 3. O terreno em volta e a luz são do
+	place (tools/studio/BuildTerrain.luau).
+
+	Quem quiser montar uma arena à mão no Studio só precisa marcar os pontos de nascimento com as
 	tags de GameConfig.Tags. Se a pasta de uma área já existe no Workspace, ela não é refeita.
 
 	Quando termina, liga o combate e o nascimento e avisa o mundo: atributo IronboundWorldReady
@@ -17,8 +25,10 @@
 ]]
 
 local CollectionService = game:GetService("CollectionService")
+local MaterialService = game:GetService("MaterialService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
+local ServerStorage = game:GetService("ServerStorage")
 local Workspace = game:GetService("Workspace")
 
 local GameConfig = require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("GameConfig"))
@@ -55,6 +65,30 @@ type PartOptions = {
 	Transparency: number?,
 	Decor: boolean?, -- sem colisão, sem toque e fora das consultas (raios ignoram)
 	Collide: boolean?,
+}
+
+-- Material de uma superfície: com a variante da Fase 4, a cor vira um tom claro (a textura já
+-- tem cor); sem ela no place, ficam o material e a cor da Fase 3.
+type Surface = { Material: Enum.Material, Color: Color3, Variant: string? }
+
+local function surface(material: Enum.Material, color: Color3, variant: string, tint: Color3): Surface
+	local found = MaterialService:FindFirstChild(variant)
+	-- A variante só vale para peças do mesmo material base.
+	if found and found:IsA("MaterialVariant") and found.BaseMaterial == material then
+		return { Material = material, Color = tint, Variant = variant }
+	end
+	return { Material = material, Color = color }
+end
+
+local SURFACES = {
+	LobbyFloor = surface(Enum.Material.Cobblestone, COLORS.LobbyStone, "IB_CourtyardStone", Color3.fromRGB(222, 214, 202)),
+	LobbyWall = surface(Enum.Material.Brick, COLORS.LobbyWall, "IB_CastleWall", Color3.fromRGB(214, 204, 190)),
+	RuinFloor = surface(Enum.Material.Cobblestone, COLORS.RuinStone, "IB_RuinCobble", Color3.fromRGB(200, 204, 196)),
+	RuinWall = surface(Enum.Material.Slate, COLORS.RuinWall, "IB_RuinWall", Color3.fromRGB(206, 208, 200)),
+	RuinPillar = surface(Enum.Material.Slate, COLORS.RuinPillar, "IB_RuinWall", Color3.fromRGB(226, 228, 220)),
+	DungeonFloor = surface(Enum.Material.Slate, COLORS.DungeonStone, "IB_DungeonFloor", Color3.fromRGB(150, 144, 156)),
+	DungeonDais = surface(Enum.Material.Slate, Color3.fromRGB(70, 64, 76), "IB_DungeonFloor", Color3.fromRGB(178, 170, 184)),
+	DungeonWall = surface(Enum.Material.Brick, COLORS.DungeonWall, "IB_DungeonBrick", Color3.fromRGB(126, 116, 128)),
 }
 
 ---------------------------------------------------------------- peças
@@ -98,6 +132,14 @@ local function part(
 	return p
 end
 
+local function surfacePart(parent: Instance, name: string, size: Vector3, cframe: CFrame, s: Surface, options: PartOptions?): Part
+	local p = part(parent, name, size, cframe, s.Color, s.Material, options)
+	if s.Variant then
+		p.MaterialVariant = s.Variant
+	end
+	return p
+end
+
 -- Disco em pé (cilindro de eixo vertical). `position` é o centro do disco.
 local function disc(
 	parent: Instance,
@@ -131,20 +173,12 @@ local function areaCenter(position: Vector3): Vector3
 	return Vector3.new(position.X, 0, position.Z)
 end
 
-local function floorSlab(parent: Instance, name: string, center: Vector3, size: number, color: Color3, material: Enum.Material)
-	part(parent, name, Vector3.new(size, 2, size), CFrame.new(center.X, GROUND - 1, center.Z), color, material)
+local function floorSlab(parent: Instance, name: string, center: Vector3, size: number, s: Surface)
+	surfacePart(parent, name, Vector3.new(size, 2, size), CFrame.new(center.X, GROUND - 1, center.Z), s)
 end
 
 -- Quatro muros por fora do piso, com beiral em cima e uma torre em cada canto.
-local function walls(
-	parent: Instance,
-	center: Vector3,
-	size: number,
-	height: number,
-	thickness: number,
-	color: Color3,
-	material: Enum.Material
-)
+local function walls(parent: Instance, center: Vector3, size: number, height: number, thickness: number, s: Surface)
 	local folder = Instance.new("Folder")
 	folder.Name = "Walls"
 	local offset = size * 0.5 + thickness * 0.5
@@ -152,46 +186,108 @@ local function walls(
 	local midY = GROUND - 2 + wallHeight * 0.5
 	local longLength = size + 2 * thickness
 
-	part(folder, "WallNorth", Vector3.new(longLength, wallHeight, thickness), CFrame.new(center.X, midY, center.Z - offset), color, material)
-	part(folder, "WallSouth", Vector3.new(longLength, wallHeight, thickness), CFrame.new(center.X, midY, center.Z + offset), color, material)
-	part(folder, "WallWest", Vector3.new(thickness, wallHeight, size), CFrame.new(center.X - offset, midY, center.Z), color, material)
-	part(folder, "WallEast", Vector3.new(thickness, wallHeight, size), CFrame.new(center.X + offset, midY, center.Z), color, material)
+	surfacePart(folder, "WallNorth", Vector3.new(longLength, wallHeight, thickness), CFrame.new(center.X, midY, center.Z - offset), s)
+	surfacePart(folder, "WallSouth", Vector3.new(longLength, wallHeight, thickness), CFrame.new(center.X, midY, center.Z + offset), s)
+	surfacePart(folder, "WallWest", Vector3.new(thickness, wallHeight, size), CFrame.new(center.X - offset, midY, center.Z), s)
+	surfacePart(folder, "WallEast", Vector3.new(thickness, wallHeight, size), CFrame.new(center.X + offset, midY, center.Z), s)
 
 	local capY = GROUND + height + 0.5
-	local capColor = color:Lerp(Color3.new(0, 0, 0), 0.18)
-	part(folder, "CapNorth", Vector3.new(longLength, 1, thickness + 1), CFrame.new(center.X, capY, center.Z - offset), capColor, material)
-	part(folder, "CapSouth", Vector3.new(longLength, 1, thickness + 1), CFrame.new(center.X, capY, center.Z + offset), capColor, material)
-	part(folder, "CapWest", Vector3.new(thickness + 1, 1, size), CFrame.new(center.X - offset, capY, center.Z), capColor, material)
-	part(folder, "CapEast", Vector3.new(thickness + 1, 1, size), CFrame.new(center.X + offset, capY, center.Z), capColor, material)
+	local cap: Surface = { Material = s.Material, Color = s.Color:Lerp(Color3.new(0, 0, 0), 0.18), Variant = s.Variant }
+	surfacePart(folder, "CapNorth", Vector3.new(longLength, 1, thickness + 1), CFrame.new(center.X, capY, center.Z - offset), cap)
+	surfacePart(folder, "CapSouth", Vector3.new(longLength, 1, thickness + 1), CFrame.new(center.X, capY, center.Z + offset), cap)
+	surfacePart(folder, "CapWest", Vector3.new(thickness + 1, 1, size), CFrame.new(center.X - offset, capY, center.Z), cap)
+	surfacePart(folder, "CapEast", Vector3.new(thickness + 1, 1, size), CFrame.new(center.X + offset, capY, center.Z), cap)
 
 	local towerSide = thickness + 3
 	local towerHeight = height + 5
 	local towerY = GROUND - 2 + (towerHeight + 2) * 0.5
 	for _, sx in { -1, 1 } do
 		for _, sz in { -1, 1 } do
-			part(
+			surfacePart(
 				folder,
 				"Tower",
 				Vector3.new(towerSide, towerHeight + 2, towerSide),
 				CFrame.new(center.X + sx * offset, towerY, center.Z + sz * offset),
-				capColor,
-				material
+				cap
 			)
 		end
 	end
 	folder.Parent = parent
 end
 
+---------------------------------------------------------------- modelos de cenário (Fase 4)
+
+local function propTemplate(name: string): Model?
+	local assets = ServerStorage:FindFirstChild("IronboundAssets")
+	local folder = assets and assets:FindFirstChild("Props")
+	local template = folder and folder:FindFirstChild(name)
+	return if template and template:IsA("Model") then template else nil
+end
+
+type PropOptions = {
+	Height: number?, -- altura final; sem ela, vale Width; sem as duas, o tamanho do modelo
+	Width: number?, -- maior lado no chão
+	Collider: boolean?, -- caixa invisível com colisão do tamanho do modelo (cobertura)
+}
+
+-- Clona um modelo de IronboundAssets.Props com o centro da base em `base` e devolve o modelo.
+-- O modelo em si nunca colide (a colisão, quando pedida, é uma caixa simples): assim os
+-- caminhos dos inimigos e a cobertura continuam previsíveis. nil se o modelo não existe.
+local function prop(parent: Instance, name: string, base: CFrame, options: PropOptions?): Model?
+	local template = propTemplate(name)
+	if not template then
+		return nil
+	end
+	local opts: PropOptions = options or {}
+	local copy = template:Clone()
+	local _, size = copy:GetBoundingBox()
+	local factor = 1
+	if opts.Height then
+		factor = opts.Height / size.Y
+	elseif opts.Width then
+		factor = opts.Width / math.max(size.X, size.Z)
+	end
+	if math.abs(factor - 1) > 1e-3 then
+		copy:ScaleTo(copy:GetScale() * factor)
+	end
+	local box, boxSize = copy:GetBoundingBox()
+	local pivotInBox = box:ToObjectSpace(copy:GetPivot())
+	local center = base * CFrame.new(0, boxSize.Y * 0.5, 0)
+	copy:PivotTo(center * pivotInBox)
+	for _, d in copy:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.Anchored = true
+			d.CanCollide = false
+			d.CanTouch = false
+			d.CanQuery = false
+		end
+	end
+	if opts.Collider then
+		part(copy, "Collider", boxSize, center, COLORS.Crate, Enum.Material.SmoothPlastic, { Transparency = 1 })
+	end
+	copy.Parent = parent
+	return copy
+end
+
+-- Base no chão da área, girada `yaw` (a frente dos modelos é o -Z).
+local function ground(center: Vector3, x: number, z: number, yaw: number?): CFrame
+	return CFrame.new(at(center, x, 0, z)) * CFrame.Angles(0, yaw or 0, 0)
+end
+
 local function torch(parent: Instance, index: number, base: Vector3)
 	local model = Instance.new("Model")
 	model.Name = "Torch_" .. tostring(index)
 	part(model, "Pole", Vector3.new(0.6, 5, 0.6), CFrame.new(base + Vector3.new(0, 2.5, 0)), COLORS.Wood, Enum.Material.Wood)
-	part(model, "Bowl", Vector3.new(1.8, 0.6, 1.8), CFrame.new(base + Vector3.new(0, 5.2, 0)), COLORS.Iron, Enum.Material.Metal)
+	-- Braseiro de ferro com brasas (Fase 4) em cima do poste; sem o modelo, a tigela de bloco.
+	local bowl = prop(model, "FireBowl", CFrame.new(base + Vector3.new(0, 4.85, 0)), { Width = 2.4 })
+	if not bowl then
+		part(model, "Bowl", Vector3.new(1.8, 0.6, 1.8), CFrame.new(base + Vector3.new(0, 5.2, 0)), COLORS.Iron, Enum.Material.Metal)
+	end
 	local flame = part(
 		model,
 		"Flame",
 		Vector3.new(1, 1, 1),
-		CFrame.new(base + Vector3.new(0, 5.9, 0)),
+		CFrame.new(base + Vector3.new(0, if bowl then 6.3 else 5.9, 0)),
 		COLORS.Ember,
 		Enum.Material.SmoothPlastic,
 		{ Transparency = 1, Decor = true }
@@ -257,12 +353,18 @@ local function markerPart(parent: Instance, name: string, position: Vector3, tag
 end
 
 -- Arco de pedra: duas pernas e uma verga, no referencial de `base` (a frente é o -Z de `base`).
-local function arch(parent: Instance, name: string, base: CFrame, span: number, height: number, color: Color3)
+-- Com o modelo RuinArch (Fase 4), vira o arco em ruínas, só de enfeite (sem colisão).
+local function arch(parent: Instance, name: string, base: CFrame, span: number, height: number, s: Surface)
+	local ruin = prop(parent, "RuinArch", base, { Height = height + 6 })
+	if ruin then
+		ruin.Name = name
+		return
+	end
 	local model = Instance.new("Model")
 	model.Name = name
-	part(model, "LegLeft", Vector3.new(4, height, 4), base * CFrame.new(-span * 0.5, height * 0.5, 0), color, Enum.Material.Rock)
-	part(model, "LegRight", Vector3.new(4, height, 4), base * CFrame.new(span * 0.5, height * 0.5, 0), color, Enum.Material.Rock)
-	part(model, "Lintel", Vector3.new(span + 6, 3, 4), base * CFrame.new(0, height + 1.5, 0), color, Enum.Material.Rock)
+	surfacePart(model, "LegLeft", Vector3.new(4, height, 4), base * CFrame.new(-span * 0.5, height * 0.5, 0), s)
+	surfacePart(model, "LegRight", Vector3.new(4, height, 4), base * CFrame.new(span * 0.5, height * 0.5, 0), s)
+	surfacePart(model, "Lintel", Vector3.new(span + 6, 3, 4), base * CFrame.new(0, height + 1.5, 0), s)
 	model.Parent = parent
 end
 
@@ -389,8 +491,8 @@ local function buildLobby()
 	local folder = Instance.new("Folder")
 	folder.Name = "LobbyArea"
 
-	floorSlab(folder, "LobbyFloor", center, A.Size, COLORS.LobbyStone, Enum.Material.Cobblestone)
-	walls(folder, center, A.Size, A.WallHeight, 2, COLORS.LobbyWall, Enum.Material.Brick)
+	floorSlab(folder, "LobbyFloor", center, A.Size, SURFACES.LobbyFloor)
+	walls(folder, center, A.Size, A.WallHeight, 2, SURFACES.LobbyWall)
 
 	-- Pedestal central com anel de runa.
 	disc(folder, "Dais", 22, 0.6, at(center, 0, 0.3, 0), Color3.fromRGB(78, 74, 86), Enum.Material.Slate)
@@ -434,6 +536,15 @@ local function buildLobby()
 		Vector2.new(half, 0),
 	})
 
+	-- Fase 4: suportes de armas ao lado da placa e barris junto aos muros (com colisão).
+	local props = Instance.new("Folder")
+	props.Name = "Props"
+	prop(props, "WeaponRack", ground(center, -20, -26, 0), { Height = 5.5, Collider = true })
+	prop(props, "WeaponRack", ground(center, 20, -26, 0), { Height = 5.5, Collider = true })
+	prop(props, "BarrelStack", ground(center, -26, 18, 0.4), { Height = 3.6, Collider = true })
+	prop(props, "BarrelStack", ground(center, 26, 18, -0.6), { Height = 3.6, Collider = true })
+	props.Parent = folder
+
 	folder.Parent = Workspace
 end
 
@@ -448,27 +559,33 @@ local function buildPvE()
 	local folder = Instance.new("Folder")
 	folder.Name = "ArenaPvE"
 
-	floorSlab(folder, "RuinsFloor", center, A.Size, COLORS.RuinStone, Enum.Material.Cobblestone)
-	walls(folder, center, A.Size, A.WallHeight, 2, COLORS.RuinWall, Enum.Material.Slate)
+	floorSlab(folder, "RuinsFloor", center, A.Size, SURFACES.RuinFloor)
+	walls(folder, center, A.Size, A.WallHeight, 2, SURFACES.RuinWall)
 
 	local decor = Instance.new("Folder")
 	decor.Name = "Decor"
 
 	-- Musgo no chão (lajes finas, cada uma um pouco mais alta que a anterior: sem briga de textura).
+	-- O chão da Fase 4 (IB_RuinCobble) já tem musgo: aí as lajes saem, mas a sorte é tirada do
+	-- mesmo jeito, para o resto da arena continuar no mesmo lugar.
+	local mossSlabs = SURFACES.RuinFloor.Variant == nil
 	for i = 1, 7 do
 		local w = rng:NextNumber(8, 16)
 		local d = rng:NextNumber(8, 16)
 		local x = rng:NextNumber(-48, 48)
 		local z = rng:NextNumber(-48, 48)
-		part(
-			decor,
-			"Moss_" .. tostring(i),
-			Vector3.new(w, 0.12, d),
-			CFrame.new(at(center, x, 0.06 + i * 0.005, z)) * CFrame.Angles(0, rng:NextNumber(0, math.pi), 0),
-			COLORS.Moss,
-			Enum.Material.Grass,
-			{ Decor = true }
-		)
+		local yaw = rng:NextNumber(0, math.pi)
+		if mossSlabs then
+			part(
+				decor,
+				"Moss_" .. tostring(i),
+				Vector3.new(w, 0.12, d),
+				CFrame.new(at(center, x, 0.06 + i * 0.005, z)) * CFrame.Angles(0, yaw, 0),
+				COLORS.Moss,
+				Enum.Material.Grass,
+				{ Decor = true }
+			)
+		end
 	end
 
 	-- Círculo de runas no centro.
@@ -481,34 +598,32 @@ local function buildPvE()
 	local pillarSpots = { Vector2.new(-22, -18), Vector2.new(22, -18), Vector2.new(-22, 18), Vector2.new(22, 18) }
 	for i, spot in pillarSpots do
 		local h = pillarHeights[i]
-		part(decor, "RuinedPillar_" .. tostring(i), Vector3.new(5, h, 5), CFrame.new(at(center, spot.X, h * 0.5, spot.Y)), COLORS.RuinPillar, Enum.Material.Rock)
+		surfacePart(decor, "RuinedPillar_" .. tostring(i), Vector3.new(5, h, 5), CFrame.new(at(center, spot.X, h * 0.5, spot.Y)), SURFACES.RuinPillar)
 		if h < 12 then
-			part(
+			surfacePart(
 				decor,
 				"FallenChunk_" .. tostring(i),
 				Vector3.new(4, 2.5, 3),
 				CFrame.new(at(center, spot.X + 5, 1.25, spot.Y + 2)) * CFrame.Angles(0, 0.6, 0.2),
-				COLORS.RuinPillar,
-				Enum.Material.Rock
+				SURFACES.RuinPillar
 			)
 		end
 	end
 
 	-- Arcos: um sobre o portão norte (por onde o chefe entra) e um em cada lado.
-	arch(decor, "ArchNorth", CFrame.new(at(center, 0, 0, -47)), 18, 11, COLORS.RuinPillar)
-	arch(decor, "ArchWest", CFrame.new(at(center, -48, 0, 0)) * CFrame.Angles(0, math.pi * 0.5, 0), 18, 10, COLORS.RuinPillar)
-	arch(decor, "ArchEast", CFrame.new(at(center, 48, 0, 0)) * CFrame.Angles(0, math.pi * 0.5, 0), 18, 10, COLORS.RuinPillar)
+	arch(decor, "ArchNorth", CFrame.new(at(center, 0, 0, -47)), 18, 11, SURFACES.RuinPillar)
+	arch(decor, "ArchWest", CFrame.new(at(center, -48, 0, 0)) * CFrame.Angles(0, math.pi * 0.5, 0), 18, 10, SURFACES.RuinPillar)
+	arch(decor, "ArchEast", CFrame.new(at(center, 48, 0, 0)) * CFrame.Angles(0, math.pi * 0.5, 0), 18, 10, SURFACES.RuinPillar)
 
 	-- Colunas caídas e muretas baixas (cobertura que dá para pular).
 	local fallen = { { x = -30, z = 34, yaw = 0.5 }, { x = 28, z = -34, yaw = -0.9 } }
 	for i, c in fallen do
-		part(
+		surfacePart(
 			decor,
 			"FallenColumn_" .. tostring(i),
 			Vector3.new(14, 3.6, 3.6),
 			CFrame.new(at(center, c.x, 1.8, c.z)) * CFrame.Angles(0, c.yaw, 0),
-			COLORS.RuinPillar,
-			Enum.Material.Rock,
+			SURFACES.RuinPillar,
 			{ Shape = Enum.PartType.Cylinder }
 		)
 	end
@@ -519,14 +634,22 @@ local function buildPvE()
 		{ x = 16, z = -24, yaw = 0 },
 	}
 	for i, w in lowWalls do
-		part(
+		surfacePart(
 			decor,
 			"LowWall_" .. tostring(i),
 			Vector3.new(14, 3, 2.5),
 			CFrame.new(at(center, w.x, 1.5, w.z)) * CFrame.Angles(0, w.yaw, 0),
-			COLORS.RuinWall,
-			Enum.Material.Slate
+			SURFACES.RuinWall
 		)
+	end
+
+	-- Fase 4: árvores secas nos cantos e montes de entulho. Só enfeite (sem colisão): os
+	-- inimigos andam por cima do mesmo chão de sempre.
+	prop(decor, "DeadTree", ground(center, -46, 44, 0.6), { Height = 15 })
+	prop(decor, "DeadTree", ground(center, 46, -42, 2.4), { Height = 13 })
+	prop(decor, "DeadTree", ground(center, 47, 41, 4.1), { Height = 16 })
+	for i, spot in { Vector2.new(-27, -11), Vector2.new(27, 25), Vector2.new(-10, -40), Vector2.new(13, 39), Vector2.new(-44, -31) } do
+		prop(decor, "RubblePile", ground(center, spot.X, spot.Y, i * 1.3), { Height = 2.2 })
 	end
 
 	-- Entulho solto: só enfeite, não atrapalha ninguém.
@@ -598,26 +721,30 @@ local function buildPvP()
 	local folder = Instance.new("Folder")
 	folder.Name = "ArenaPvP"
 
-	floorSlab(folder, "DungeonFloor", center, A.Size, COLORS.DungeonStone, Enum.Material.Slate)
-	walls(folder, center, A.Size, A.WallHeight, 3, COLORS.DungeonWall, Enum.Material.Brick)
+	floorSlab(folder, "DungeonFloor", center, A.Size, SURFACES.DungeonFloor)
+	walls(folder, center, A.Size, A.WallHeight, 3, SURFACES.DungeonWall)
 
 	local decor = Instance.new("Folder")
 	decor.Name = "Decor"
 
 	-- Plataforma central baixa (0,8 de altura) com anel.
-	part(decor, "CentralDais", Vector3.new(22, 0.8, 22), CFrame.new(at(center, 0, 0.4, 0)), Color3.fromRGB(70, 64, 76), Enum.Material.Slate)
+	surfacePart(decor, "CentralDais", Vector3.new(22, 0.8, 22), CFrame.new(at(center, 0, 0.4, 0)), SURFACES.DungeonDais)
 	disc(decor, "DaisRing", 17, 0.1, at(center, 0, 0.85, 0), COLORS.PvPPad, Enum.Material.Neon, { Decor = true })
 	disc(decor, "DaisCore", 12, 0.12, at(center, 0, 0.86, 0), Color3.fromRGB(70, 64, 76), Enum.Material.Slate, { Decor = true })
 
 	-- Caixotes de 6 studs: cobertura que também dá para escalar (o pulo passa de 7).
+	-- Com o modelo IronCrate (Fase 4), o caixote de ferro e madeira com a mesma colisão de 6 studs.
 	local crates = { Vector2.new(-18, 0), Vector2.new(18, 0), Vector2.new(0, -20), Vector2.new(0, 20) }
 	for i, spot in crates do
-		part(decor, "Crate_" .. tostring(i), Vector3.new(6, 6, 6), CFrame.new(at(center, spot.X, 3, spot.Y)), COLORS.Crate, Enum.Material.WoodPlanks)
+		local crate = part(decor, "Crate_" .. tostring(i), Vector3.new(6, 6, 6), CFrame.new(at(center, spot.X, 3, spot.Y)), COLORS.Crate, Enum.Material.WoodPlanks)
+		if prop(decor, "IronCrate", ground(center, spot.X, spot.Y, i * math.pi * 0.5), { Height = 6 }) then
+			crate.Transparency = 1
+		end
 	end
 
 	-- Pilares e muretas.
 	for i, spot in { Vector2.new(-28, -28), Vector2.new(28, -28), Vector2.new(-28, 28), Vector2.new(28, 28) } do
-		part(decor, "Pillar_" .. tostring(i), Vector3.new(4, 14, 4), CFrame.new(at(center, spot.X, 7, spot.Y)), COLORS.DungeonWall, Enum.Material.Brick)
+		surfacePart(decor, "Pillar_" .. tostring(i), Vector3.new(4, 14, 4), CFrame.new(at(center, spot.X, 7, spot.Y)), SURFACES.DungeonWall)
 	end
 	local lowWalls = {
 		{ x = -32, z = 10, yaw = math.pi * 0.5 },
@@ -626,14 +753,31 @@ local function buildPvP()
 		{ x = -10, z = 32, yaw = 0 },
 	}
 	for i, w in lowWalls do
-		part(
+		surfacePart(
 			decor,
 			"LowWall_" .. tostring(i),
 			Vector3.new(12, 3, 2),
 			CFrame.new(at(center, w.x, 1.5, w.z)) * CFrame.Angles(0, w.yaw, 0),
-			COLORS.DungeonWall,
-			Enum.Material.Brick
+			SURFACES.DungeonWall
 		)
+	end
+
+	-- Fase 4: um portão de ferro no meio de cada muro (encostado, sem colisão) e barris nos cantos.
+	-- `yaw` deixa o +Z do portão apontando para o centro da arena.
+	local inner = A.Size * 0.5
+	local gates = {
+		{ x = 0, z = -inner, yaw = 0 },
+		{ x = 0, z = inner, yaw = math.pi },
+		{ x = -inner, z = 0, yaw = math.pi * 0.5 },
+		{ x = inner, z = 0, yaw = -math.pi * 0.5 },
+	}
+	for _, g in gates do
+		-- base na face de dentro do muro, recuada para dentro metade da espessura do portão
+		local base = ground(center, g.x, g.z, g.yaw) * CFrame.new(0, 0, 1.9)
+		prop(decor, "Portcullis", base, { Height = 12.5 })
+	end
+	for i, spot in { Vector2.new(-36, -24), Vector2.new(36, 24), Vector2.new(24, -36), Vector2.new(-24, 36) } do
+		prop(decor, "BarrelStack", ground(center, spot.X, spot.Y, i * 1.7), { Height = 3.6, Collider = true })
 	end
 	decor.Parent = folder
 
