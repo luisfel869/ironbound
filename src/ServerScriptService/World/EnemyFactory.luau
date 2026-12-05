@@ -12,8 +12,19 @@
 	tronco, quadril na base. Ao mudar o rig, mantenha essa regra.
 
 	Armas, escudo, chifres e armaduras são blocos soldados (WeldConstraint) nos membros: acompanham a
-	pose sem custo. Os modelos de verdade, feitos no Blender, entram na Fase 4; até lá este arquivo
-	é o único lugar que sabe como um inimigo parece.
+	pose sem custo.
+
+	Fase 4: corpo de avatar. Se existir ServerStorage.IronboundAssets.Enemies.<EnemyId> (um avatar
+	R15 com AnimationConstraint), o inimigo nasce dele, e a arma vem de
+	ServerStorage.IronboundAssets.EnemyWeapons (ver BODY_FITS). Sem o modelo, vale o corpo de blocos
+	acima: o jogo nunca fica sem inimigo. O corpo de avatar segue o mesmo contrato do de blocos:
+	raiz (2 × 2 × 1 × escala) com o centro a 3 × escala acima dos pés, que é o que a EnemyAI e o
+	alcance vertical do CombatService esperam.
+
+	Arma de inimigo (Model com uma MeshPart e um Attachment "Grip" dentro dela, atributo Length):
+	o Grip fica no punho, com +Y para a ponta, +X no sentido do fio e +Z na espessura. Escudo: Grip
+	no centro das costas, +Z para a frente; atributo Length = diâmetro. A arma é encaixada pensando
+	no braço caído (RigPose): é assim que o CombatClient mostra o inimigo.
 
 	Todo inimigo nasce em Workspace.ActiveEnemies (a pasta é criada ao carregar este módulo, porque o
 	CombatClient espera por ela ao entrar). Atributos do modelo: EnemyId, WaveNumber, MaxHealth,
@@ -24,9 +35,12 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
+local ServerStorage = game:GetService("ServerStorage")
 local Workspace = game:GetService("Workspace")
 
-local GameConfig = require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("GameConfig"))
+local Modules = ReplicatedStorage:WaitForChild("Modules")
+local GameConfig = require(Modules:WaitForChild("GameConfig"))
+local RigPose = require(Modules:WaitForChild("RigPose"))
 local CombatService = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("CombatService"))
 
 type EnemyConfig = GameConfig.EnemyConfig
@@ -67,6 +81,29 @@ type Rig = {
 	Glow: { BasePart }, -- peças que brilham mais quando o inimigo enfurece
 	Lights: { PointLight },
 	Fires: { Fire },
+}
+
+-- O que o resto do arquivo precisa saber de um corpo pronto, venha ele de blocos ou de avatar.
+type Body = {
+	Model: Model,
+	Root: BasePart,
+	Head: BasePart,
+	Scale: number,
+	Glow: { BasePart },
+	Lights: { PointLight },
+	Fires: { Fire },
+	Embers: { ParticleEmitter }, -- chamas ao longo da lâmina (chefe de avatar)
+	Highlight: Highlight?, -- só o chefe de avatar: liga quando enfurece
+}
+
+-- Encaixe do corpo de avatar (Fase 4). Medidas na escala 1; tudo é multiplicado pelo Scale do inimigo.
+type BodyFit = {
+	Height: number, -- altura total do corpo (pés ao topo da cabeça)
+	Weapon: string, -- nome em ServerStorage.IronboundAssets.EnemyWeapons
+	WeaponLength: number, -- comprimento da arma, do pomo à ponta
+	Shield: string?, -- escudo no antebraço esquerdo (pose de guarda)
+	ShieldSize: number?, -- diâmetro do escudo
+	Flames: boolean?, -- fogo e luz na cabeça e na lâmina (chefe)
 }
 
 type SwordSpec = {
@@ -652,14 +689,270 @@ local DECORATORS: { [string]: (Rig) -> () } = {
 	FlameDemonBoss = decorateBoss,
 }
 
+---------------------------------------------------------------- corpo de avatar (Fase 4)
+
+local BODY_FITS: { [string]: BodyFit } = {
+	SkeletonSoldier = { Height = 5.4, Weapon = "RustySword", WeaponLength = 3.3 },
+	ShieldedSoldier = { Height = 5.5, Weapon = "ArmingSword", WeaponLength = 3.0, Shield = "RoundShield", ShieldSize = 2.6 },
+	BlackArmoredKnight = { Height = 5.6, Weapon = "Greatsword", WeaponLength = 4.8 },
+	FacelessGiant = { Height = 5.6, Weapon = "WarClub", WeaponLength = 3.6 },
+	FlameDemonBoss = { Height = 5.6, Weapon = "FlameSword", WeaponLength = 5.4, Flames = true },
+}
+
+local BLADE_TILT = math.rad(5) -- com o braço caído a lâmina aponta para a frente, 5° acima
+local SHIELD_OFFSET = 0.3 -- distância do antebraço às costas do escudo (escala 1)
+
+local function assetFolder(name: string): Instance?
+	local assets = ServerStorage:FindFirstChild("IronboundAssets")
+	return if assets then assets:FindFirstChild(name) else nil
+end
+
+-- Transformação rígida (mundo) que leva o braço da pose de descanso até caído.
+local function armDownMap(info: RigPose.ArmRestInfo): CFrame
+	local parentCF = info.Parent.CFrame
+	local pivot = (parentCF * CFrame.new(info.Pivot)).Position
+	local rot = parentCF.Rotation * info.Rest * parentCF.Rotation:Inverse()
+	return CFrame.new(pivot) * rot * CFrame.new(-pivot)
+end
+
+-- Clona a arma, ajusta o tamanho e solda em `host` de modo que, com o braço caído, o Grip
+-- coincida com `wanted` (mundo). Devolve a peça principal (para fogo e luz).
+local function fitWeapon(model: Model, assetName: string, length: number, host: BasePart, down: CFrame, wanted: CFrame): BasePart?
+	local folder = assetFolder("EnemyWeapons")
+	local template = folder and folder:FindFirstChild(assetName)
+	if not template or not template:IsA("Model") then
+		warn(`[EnemyFactory] arma {assetName} não encontrada em IronboundAssets.EnemyWeapons`)
+		return nil
+	end
+	local copy = template:Clone()
+	local templateLength = copy:GetAttribute("Length")
+	if type(templateLength) == "number" and templateLength > 0 then
+		copy:ScaleTo(copy:GetScale() * length / templateLength)
+	end
+	local main: BasePart? = nil
+	local grip: Attachment? = nil
+	for _, d in copy:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.Anchored = false
+			d.CanCollide = false
+			d.CanTouch = false
+			d.CanQuery = false
+			d.Massless = true
+			if not main then
+				main = d
+			end
+		elseif d:IsA("Attachment") and d.Name == "Grip" then
+			grip = d
+		end
+	end
+	if not main or not grip then
+		copy:Destroy()
+		return nil
+	end
+	local gripParent = grip.Parent :: BasePart
+	-- Onde a peça do Grip fica com o braço caído, levada de volta para a pose de descanso.
+	local wantedPart = wanted * grip.CFrame:Inverse()
+	local handDown = down * host.CFrame
+	local rest = host.CFrame * handDown:ToObjectSpace(wantedPart)
+	copy:PivotTo(rest * gripParent.CFrame:ToObjectSpace(copy:GetPivot()))
+	for _, d in copy:GetDescendants() do
+		if d:IsA("BasePart") then
+			local weld = Instance.new("WeldConstraint")
+			weld.Part0 = host
+			weld.Part1 = d
+			weld.Parent = d
+		end
+	end
+	copy.Name = "Arma_" .. assetName
+	copy.Parent = model
+	return gripParent
+end
+
+-- Lado mais baixo do corpo (pés), medido no referencial da raiz.
+local function feetBelowRoot(model: Model, root: BasePart): number
+	local lowest = math.huge
+	for _, d in model:GetDescendants() do
+		if d:IsA("BasePart") and d ~= root then
+			local cf = root.CFrame:ToObjectSpace(d.CFrame)
+			local r = cf.Rotation
+			local half = d.Size * 0.5
+			local extent = math.abs(r.UpVector.Y) * half.Y + math.abs(r.RightVector.Y) * half.X + math.abs(r.LookVector.Y) * half.Z
+			lowest = math.min(lowest, cf.Y - extent)
+		end
+	end
+	return -lowest
+end
+
+-- Monta o corpo a partir do avatar em IronboundAssets.Enemies. nil se não houver modelo.
+local function buildFromTemplate(cfg: EnemyConfig, s: number): (Body?, Humanoid?)
+	local fit = BODY_FITS[cfg.Id]
+	local folder = assetFolder("Enemies")
+	local template = folder and folder:FindFirstChild(cfg.Id)
+	if not fit or not template or not template:IsA("Model") then
+		return nil, nil
+	end
+	local model = template:Clone()
+	model.Name = cfg.DisplayName
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	local root = model:FindFirstChild("HumanoidRootPart")
+	local head = model:FindFirstChild("Head")
+	local upper = model:FindFirstChild("UpperTorso")
+	if not hum or not root or not root:IsA("BasePart") or not head or not head:IsA("BasePart") or not upper or not upper:IsA("BasePart") then
+		warn(`[EnemyFactory] o modelo de {cfg.Id} não é um avatar R15 completo; usando o corpo de blocos`)
+		model:Destroy()
+		return nil, nil
+	end
+	hum.AutomaticScalingEnabled = false
+	model:PivotTo(CFrame.new(0, 100, 0))
+
+	-- Altura final: Height × escala.
+	local height = template:GetAttribute("Height")
+	if type(height) ~= "number" or height <= 0 then
+		height = model:GetExtentsSize().Y
+	end
+	model:ScaleTo(model:GetScale() * fit.Height * s / height)
+
+	-- Contrato da raiz: 2 × 2 × 1 × escala, centro a 3 × escala acima dos pés. Sobe o corpo em
+	-- relação à raiz (move o RootRigAttachment) e desce a raiz o mesmo tanto.
+	local delta = feetBelowRoot(model, root) - 3 * s
+	local rootAttachment = root:FindFirstChild("RootRigAttachment")
+	if rootAttachment and rootAttachment:IsA("Attachment") then
+		rootAttachment.Position += Vector3.new(0, delta, 0)
+		root.CFrame -= Vector3.new(0, delta, 0)
+	end
+	root.Size = Vector3.new(2, 2, 1) * s
+	root.Transparency = 1
+	root.CanCollide = false
+	hum.HipHeight = 2 * s
+
+	for _, d in model:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.Anchored = false
+		elseif d:IsA("Script") or d:IsA("LocalScript") then
+			d:Destroy()
+		end
+	end
+
+	local body: Body = {
+		Model = model,
+		Root = root,
+		Head = head,
+		Scale = s,
+		Glow = {},
+		Lights = {},
+		Fires = {},
+		Embers = {},
+		Highlight = nil,
+	}
+
+	-- Arma na mão direita, pensada com o braço caído.
+	local right = RigPose.ArmRest(model, "Right")
+	local hand = model:FindFirstChild("RightHand")
+	local blade: BasePart? = nil
+	if right and hand and hand:IsA("BasePart") then
+		local down = armDownMap(right)
+		local gripAtt = hand:FindFirstChild("RightGripAttachment")
+		local gripPos = if gripAtt and gripAtt:IsA("Attachment") then gripAtt.WorldPosition else hand.Position
+		local torsoRot = upper.CFrame.Rotation
+		local x = torsoRot:VectorToWorldSpace(Vector3.new(0, math.cos(BLADE_TILT), math.sin(BLADE_TILT)))
+		local y = torsoRot:VectorToWorldSpace(Vector3.new(0, math.sin(BLADE_TILT), -math.cos(BLADE_TILT)))
+		local wanted = CFrame.fromMatrix(down * gripPos, x, y, x:Cross(y))
+		blade = fitWeapon(model, fit.Weapon, fit.WeaponLength * s, hand, down, wanted)
+	end
+
+	-- Escudo no antebraço esquerdo, de frente na pose de guarda.
+	local left = RigPose.ArmRest(model, "Left")
+	local forearm = model:FindFirstChild("LeftLowerArm")
+	if fit.Shield and left and forearm and forearm:IsA("BasePart") then
+		local down = armDownMap(left)
+		local g = GUARD_PITCH
+		local torsoRot = upper.CFrame.Rotation
+		local n = torsoRot:VectorToWorldSpace(Vector3.new(0, -math.sin(g), -math.cos(g)))
+		local up = torsoRot:VectorToWorldSpace(Vector3.new(0, math.cos(g), -math.sin(g)))
+		local center = down * forearm.Position + n * (SHIELD_OFFSET * s)
+		local wanted = CFrame.fromMatrix(center, up:Cross(n), up, n)
+		fitWeapon(model, fit.Shield, (fit.ShieldSize or 2.6) * s, forearm, down, wanted)
+	end
+
+	if fit.Flames then
+		local ember = C(255, 120, 40)
+		local deep = C(255, 60, 20)
+		local function fire(host: BasePart, size: number, heat: number)
+			local f = Instance.new("Fire")
+			f.Size = size
+			f.Heat = heat
+			f.Color = ember
+			f.SecondaryColor = deep
+			f.Parent = host
+			table.insert(body.Fires, f)
+		end
+		local function light(host: BasePart, brightness: number, range: number)
+			local l = Instance.new("PointLight")
+			l.Brightness = brightness
+			l.Range = range
+			l.Color = ember
+			l.Shadows = false
+			l.Parent = host
+			table.insert(body.Lights, l)
+		end
+		-- Fire nasce do centro da peça e vira uma bola; na lâmina as chamas saem do volume
+		-- inteiro (ParticleEmitter em caixa), do pomo à ponta.
+		local function bladeFlames(host: BasePart)
+			local e = Instance.new("ParticleEmitter")
+			e.Name = "ChamasDaLamina"
+			e.Texture = "rbxasset://textures/particles/fire_main.dds"
+			e.Shape = Enum.ParticleEmitterShape.Box
+			e.ShapeStyle = Enum.ParticleEmitterShapeStyle.Volume
+			e.Rate = 150
+			e.Lifetime = NumberRange.new(0.3, 0.6)
+			e.Speed = NumberRange.new(0.4, 1.4)
+			e.SpreadAngle = Vector2.new(25, 25)
+			e.Acceleration = Vector3.new(0, 5 * s, 0)
+			e.Size = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 0.85 * s),
+				NumberSequenceKeypoint.new(1, 0.1 * s),
+			})
+			e.Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 0.05),
+				NumberSequenceKeypoint.new(0.6, 0.35),
+				NumberSequenceKeypoint.new(1, 1),
+			})
+			-- Com LightEmission 1 as chamas somem contra o céu claro; 0.6 mantém a cor.
+			e.Color = ColorSequence.new(C(255, 190, 70), deep)
+			e.LightEmission = 0.6
+			e.ZOffset = 0.4
+			e.Parent = host
+			table.insert(body.Embers, e)
+		end
+		fire(head, 6, 7)
+		light(upper, 2.5, 30)
+		if blade then
+			bladeFlames(blade)
+			light(blade, 2, 24)
+		end
+		local glow = Instance.new("Highlight")
+		glow.Name = "Furia"
+		glow.FillColor = ember
+		glow.FillTransparency = 0.75
+		glow.OutlineColor = deep
+		glow.OutlineTransparency = 0.4
+		glow.DepthMode = Enum.HighlightDepthMode.Occluded
+		glow.Enabled = false
+		glow.Parent = model
+		body.Highlight = glow
+	end
+
+	return body, hum
+end
+
 ---------------------------------------------------------------- vida, barrinha e fim de vida
 
 -- Barra de vida acima da cabeça (o chefe usa a barra grande do HUD e não ganha esta).
-local function addNameplate(rig: Rig, cfg: EnemyConfig, hum: Humanoid): BillboardGui
+local function addNameplate(body: Body, cfg: EnemyConfig, hum: Humanoid): BillboardGui
 	local gui = Instance.new("BillboardGui")
 	gui.Name = "Nameplate"
 	gui.Size = UDim2.fromOffset(120, 30)
-	gui.StudsOffsetWorldSpace = Vector3.new(0, rig.Look.HeadSize.Y * 0.5 * rig.Scale + 1.2, 0)
+	gui.StudsOffsetWorldSpace = Vector3.new(0, body.Head.Size.Y * 0.5 + 1.2, 0)
 	gui.MaxDistance = GameConfig.Waves.NameplateDistance
 	gui.AlwaysOnTop = false
 	gui.LightInfluence = 0
@@ -703,21 +996,27 @@ local function addNameplate(rig: Rig, cfg: EnemyConfig, hum: Humanoid): Billboar
 		fill.Size = UDim2.fromScale(math.clamp(health / math.max(1, hum.MaxHealth), 0, 1), 1)
 	end)
 
-	gui.Parent = rig.Head
+	gui.Parent = body.Head
 	return gui
 end
 
 -- O chefe enfurecido (atributo Enraged, ligado pela EnemyAI) brilha mais forte.
-local function enrage(rig: Rig)
-	for _, piece in rig.Glow do
+local function enrage(body: Body)
+	for _, piece in body.Glow do
 		piece.Color = C(255, 238, 160)
 	end
-	for _, light in rig.Lights do
+	for _, light in body.Lights do
 		light.Brightness *= 2
 		light.Range *= 1.25
 	end
-	for _, fire in rig.Fires do
+	for _, fire in body.Fires do
 		fire.Size = math.min(30, fire.Size * 1.3)
+	end
+	for _, flames in body.Embers do
+		flames.Rate *= 1.6
+	end
+	if body.Highlight then
+		body.Highlight.Enabled = true
 	end
 end
 
@@ -743,20 +1042,39 @@ function EnemyFactory.Create(
 	local maxHealth = math.max(1, math.floor(cfg.BaseHealth * healthMultiplier + 0.5))
 	local damage = math.max(1, math.floor(cfg.Damage * damageMultiplier + 0.5))
 
-	local rig = buildBody(cfg, LOOKS[enemyId] or DEFAULT_LOOK, s)
-	local decorate = DECORATORS[enemyId] or decorateGeneric
-	decorate(rig)
+	-- Corpo de avatar quando há modelo; senão, o corpo de blocos.
+	local body, templateHum = buildFromTemplate(cfg, s)
+	local hum: Humanoid
+	if body and templateHum then
+		hum = templateHum
+	else
+		local rig = buildBody(cfg, LOOKS[enemyId] or DEFAULT_LOOK, s)
+		local decorate = DECORATORS[enemyId] or decorateGeneric
+		decorate(rig)
+		body = {
+			Model = rig.Model,
+			Root = rig.Root,
+			Head = rig.Head,
+			Scale = s,
+			Glow = rig.Glow,
+			Lights = rig.Lights,
+			Fires = rig.Fires,
+			Embers = {},
+			Highlight = nil,
+		}
+		hum = Instance.new("Humanoid")
+		hum.RigType = Enum.HumanoidRigType.R6
+		hum.HipHeight = 0
+		hum.Parent = rig.Model
+	end
+	assert(body, "corpo do inimigo")
 
-	local model = rig.Model
-	local hum = Instance.new("Humanoid")
-	hum.RigType = Enum.HumanoidRigType.R6
+	local model = body.Model
 	hum.MaxHealth = maxHealth
 	hum.Health = maxHealth
-	hum.HipHeight = 0
 	hum.WalkSpeed = cfg.WalkSpeed
 	hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
 	hum.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
-	hum.Parent = model
 	hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
 	hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
 
@@ -767,18 +1085,19 @@ function EnemyFactory.Create(
 	model:SetAttribute("IsBoss", cfg.IsBoss == true)
 	model:SetAttribute("BlocksFrontal", cfg.BlocksFrontal == true)
 	model:SetAttribute("ScaledDamage", damage)
-	model.PrimaryPart = rig.Root
+	model.PrimaryPart = body.Root
 	model.ModelStreamingMode = Enum.ModelStreamingMode.Atomic
 	model:PivotTo(spawnCFrame * CFrame.new(0, 3 * s + 1, 0))
 
 	local plate: BillboardGui? = nil
 	if not cfg.IsBoss then
-		plate = addNameplate(rig, cfg, hum)
+		plate = addNameplate(body, cfg, hum)
 	end
-	if #rig.Glow > 0 or #rig.Lights > 0 or #rig.Fires > 0 then
+	local enrageBody: Body = body
+	if #body.Glow > 0 or #body.Lights > 0 or #body.Fires > 0 or #body.Embers > 0 or body.Highlight then
 		model:GetAttributeChangedSignal("Enraged"):Connect(function()
 			if model:GetAttribute("Enraged") == true then
-				enrage(rig)
+				enrage(enrageBody)
 			end
 		end)
 	end
@@ -788,11 +1107,17 @@ function EnemyFactory.Create(
 		if plate then
 			plate.Enabled = false
 		end
-		for _, fire in rig.Fires do
+		for _, fire in enrageBody.Fires do
 			fire.Enabled = false
 		end
-		for _, light in rig.Lights do
+		for _, flames in enrageBody.Embers do
+			flames.Enabled = false
+		end
+		for _, light in enrageBody.Lights do
 			light.Enabled = false
+		end
+		if enrageBody.Highlight then
+			enrageBody.Highlight.Enabled = false
 		end
 		task.delay(GameConfig.Waves.CorpseLifetime, function()
 			if model.Parent then

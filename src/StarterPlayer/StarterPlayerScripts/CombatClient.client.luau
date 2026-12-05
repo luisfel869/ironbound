@@ -25,6 +25,7 @@ local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local GameConfig = require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("GameConfig"))
+local RigPose = require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("RigPose"))
 local C = GameConfig.Combat
 local FB = GameConfig.Feedback
 
@@ -142,7 +143,9 @@ end
 -- Junta do braço. Rig clássico: Motor6D (a pose vai no C0, que o Animator não toca).
 -- Rig novo de avatar: AnimationConstraint (o Animator reescreve o Transform a cada quadro,
 -- então a pose é escrita no Transform depois dele, em PreSimulation).
-type Joint = { Node: Instance, Constraint: boolean, OrigC0: CFrame }
+-- BasisInv/Tail: só nos braços dos inimigos de avatar, que descansam em pose "A" (ver RigPose):
+-- Transform = BasisInv · pose · Tail.
+type Joint = { Node: Instance, Constraint: boolean, OrigC0: CFrame, BasisInv: CFrame?, Tail: CFrame? }
 type Motors = { Right: Joint, Left: Joint?, RightElbow: Joint?, LeftElbow: Joint? }
 
 local weakMotors = setmetatable({} :: { [Model]: Motors }, { __mode = "k" })
@@ -199,7 +202,9 @@ local function setPose(joint: Joint, pitch: number, yaw: number, roll: number, m
 	local node = joint.Node
 	if joint.Constraint then
 		if node:IsA("AnimationConstraint") then
-			node.Transform = r
+			local basisInv = joint.BasisInv
+			local tail = joint.Tail
+			node.Transform = if basisInv and tail then basisInv * r * tail else r
 		end
 	elseif node:IsA("Motor6D") then
 		local p = joint.OrigC0.Position
@@ -257,31 +262,58 @@ local LEFT_ARM_GUARD = 1.05 -- braço do escudo, erguido à frente
 local GAIT_AMPLITUDE = 0.75 -- radianos de balanço das pernas na velocidade máxima
 local GAIT_FULL_SPEED = 10 -- studs/s em que as pernas chegam à amplitude máxima
 
-type Legs = { Right: Joint, Left: Joint }
-local weakLegs = setmetatable({} :: { [Model]: Legs }, { __mode = "k" })
+-- Juntas de um inimigo: corpo de blocos (R6) ou de avatar (R15, Fase 4).
+type EnemyJoints = { Right: Joint, Left: Joint?, LegRight: Joint?, LegLeft: Joint? }
+local weakEnemyJoints = setmetatable({} :: { [Model]: EnemyJoints }, { __mode = "k" })
 local gaitPhase = setmetatable({} :: { [Model]: number }, { __mode = "k" })
 
-local function getLegs(model: Model): Legs?
-	local cached = weakLegs[model]
+-- Braço de avatar com a correção da pose de descanso.
+local function avatarArm(model: Model, side: string): Joint?
+	local joint = childJoint(model, side .. "UpperArm", side .. "Shoulder")
+	local info = RigPose.ArmRest(model, side)
+	if joint and info then
+		joint.BasisInv = info.Basis:Inverse()
+		joint.Tail = info.Rest * info.Basis
+	end
+	return joint
+end
+
+local function getEnemyJoints(model: Model): EnemyJoints?
+	local cached = weakEnemyJoints[model]
 	if cached then
 		return cached
 	end
+	local entry: EnemyJoints
 	local torso = model:FindFirstChild("Torso")
-	if not torso then
-		return nil
+	if torso then
+		local right = makeJoint(torso:FindFirstChild("Right Shoulder"))
+		if not right then
+			return nil
+		end
+		entry = {
+			Right = right,
+			Left = makeJoint(torso:FindFirstChild("Left Shoulder")),
+			LegRight = makeJoint(torso:FindFirstChild("Right Hip")),
+			LegLeft = makeJoint(torso:FindFirstChild("Left Hip")),
+		}
+	else
+		local right = avatarArm(model, "Right")
+		if not right then
+			return nil -- o modelo ainda não chegou inteiro (streaming): tenta de novo no próximo quadro
+		end
+		entry = {
+			Right = right,
+			Left = avatarArm(model, "Left"),
+			LegRight = childJoint(model, "RightUpperLeg", "RightHip"),
+			LegLeft = childJoint(model, "LeftUpperLeg", "LeftHip"),
+		}
 	end
-	local right = makeJoint(torso:FindFirstChild("Right Hip"))
-	local left = makeJoint(torso:FindFirstChild("Left Hip"))
-	if not right or not left then
-		return nil
-	end
-	local entry: Legs = { Right = right, Left = left }
-	weakLegs[model] = entry
+	weakEnemyJoints[model] = entry
 	return entry
 end
 
 local function animateEnemy(model: Model, now: number, dt: number)
-	local motors = getMotors(model)
+	local motors = getEnemyJoints(model)
 	if not motors then
 		return
 	end
@@ -301,17 +333,18 @@ local function animateEnemy(model: Model, now: number, dt: number)
 		setPose(motors.Left, if guard then LEFT_ARM_GUARD else LEFT_ARM_IDLE, 0, 0, true)
 	end
 
-	local legs = getLegs(model)
+	local legRight = motors.LegRight
+	local legLeft = motors.LegLeft
 	local root = model:FindFirstChild("HumanoidRootPart")
-	if legs and root and root:IsA("BasePart") then
+	if legRight and legLeft and root and root:IsA("BasePart") then
 		local v = root.AssemblyLinearVelocity
 		local speed = Vector3.new(v.X, 0, v.Z).Magnitude
 		local scale = (model:GetAttribute("Scale") :: number?) or 1
 		local phase = (gaitPhase[model] or 0) + dt * speed * 0.55 / scale
 		gaitPhase[model] = phase
 		local swing = math.sin(phase) * math.min(1, speed / GAIT_FULL_SPEED) * GAIT_AMPLITUDE
-		setPose(legs.Right, swing, 0, 0, false)
-		setPose(legs.Left, -swing, 0, 0, false)
+		setPose(legRight, swing, 0, 0, false)
+		setPose(legLeft, -swing, 0, 0, false)
 	end
 end
 
