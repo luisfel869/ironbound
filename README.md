@@ -5,6 +5,7 @@ Jogo de ação medieval no Roblox, em Luau `--!strict`. Os arquivos espelham o E
 | Arquivo | No Studio |
 | --- | --- |
 | `src/ReplicatedStorage/Modules/GameConfig.luau` | `ReplicatedStorage.Modules.GameConfig` (ModuleScript) |
+| `src/ReplicatedStorage/Modules/RigPose.luau` | `ReplicatedStorage.Modules.RigPose` (ModuleScript) |
 | `src/ServerScriptService/Data/PlayerDataService.server.luau` | `ServerScriptService.Data.PlayerDataService` (Script) |
 | `src/ServerScriptService/Combat/StateMachine.luau` | `ServerScriptService.Combat.StateMachine` (ModuleScript) |
 | `src/ServerScriptService/Combat/CombatService.luau` | `ServerScriptService.Combat.CombatService` (ModuleScript) |
@@ -28,8 +29,22 @@ Instâncias sem código, criadas no Studio:
 - `ReplicatedStorage.IronboundRemotes`: SelectClass, SelectMode, CombatAction, CombatFeedback, CombatMove e HudMessage (RemoteEvents; o HudMessage só vai do servidor para o cliente)
 - `Players.CharacterAutoLoads` desligado: todo nascimento passa pelo SpawnService
 - `ServerStorage.IronboundAssets.Weapons`: os modelos 3D das armas (Fase 4), um Model por classe (`Knight`, `Berserker`, `Assassin`, `Barbarian`). Veja "Armas 3D" abaixo.
+- `ServerStorage.IronboundAssets.Enemies` e `EnemyWeapons`: os avatares R15 dos inimigos e as armas deles (Fase 4). Veja "Inimigos" abaixo.
+- `ServerStorage.IronboundAssets.Props`: modelos de cenário (árvores, arcos, portões, caixotes, barris, entulho, braseiros, suportes de armas).
+- `MaterialService`: os materiais próprios `IB_CourtyardStone`, `IB_CastleWall`, `IB_RuinCobble`, `IB_RuinWall`, `IB_DungeonFloor` e `IB_DungeonBrick`.
+- `Workspace.Terrain` (campo, estradas, colinas e montanhas) e `Workspace.Paisagem` (árvores), feitos pelas ferramentas `tools/studio/BuildTerrain.luau` e `tools/studio/PlaceTrees.luau`.
+
+Sem os modelos de `IronboundAssets`, o jogo cai para a versão em blocos da Fase 3: nada quebra.
 
 Criadas pelos scripts quando o servidor sobe (não precisam existir no Studio): as áreas `Workspace.LobbyArea`, `Workspace.ArenaPvE` e `Workspace.ArenaPvP` (ArenasBuilder), a pasta `Workspace.ActiveEnemies` (EnemyFactory) e a pasta `ReplicatedStorage.IronboundState`, com o estado que o HUD lê (HudNotifier).
+
+Ferramentas de Studio (`tools/studio`, rodam no modo Edit pela barra de comandos e podem rodar de novo, porque refazem tudo igual):
+
+| Ferramenta | O que faz |
+| --- | --- |
+| `BuildTerrain.luau` | troca o Baseplate por terreno: grama, terra sob as arenas e nas estradas, pedras, colinas e montanhas |
+| `PlaceTrees.luau` | espalha as árvores de `Props` em volta das arenas, em `Workspace.Paisagem` (sem colisão) |
+| `SetupSoundBank.luau` | cria ou acerta os Sounds do `SoundBank` (ids, volumes e alcance) |
 
 O `default.project.json` deixa o projeto pronto para o Rojo, caso um dia você queira sincronizar pelo editor de código.
 
@@ -138,7 +153,7 @@ As falas das classes (habilidade, parry e quebra de guarda) sempre aparecem no b
 
 ## Mundo e modos
 
-- Três áreas montadas em blocos pelo ArenasBuilder: Lobby (placa de treino e estandartes das classes), Arena PvE de ruínas (pilares, arcos, muretas, colunas caídas) e Arena PvP de masmorra (caixotes, pilares, oito pontos de nascimento). Os modelos de verdade vêm na Fase 4.
+- Três áreas montadas pelo ArenasBuilder: Lobby (placa de treino e estandartes das classes), Arena PvE de ruínas (pilares, arcos, muretas, colunas caídas, círculo rúnico) e Arena PvP de masmorra (caixotes, grades, tochas, oito pontos de nascimento). A geometria de jogo continua em blocos (colisão e caminhos previsíveis); por cima dela vêm os materiais próprios e os modelos de `Props`. Tochas e portões ficam fora da frente dos pontos de nascimento.
 - Quem decide onde cada um nasce é o servidor (SpawnService). O cliente só pede o modo pelo `SelectMode`; troca proibida é desfeita.
 - Todo jogador entra no Lobby. Morreu no PvE: volta ao Lobby em 8 s. Morreu no PvP: renasce no PvP em 2,5 s, no ponto mais longe dos adversários.
 - Quem apanhou de outro jogador nos últimos 8 s não consegue sair do PvP.
@@ -149,8 +164,22 @@ As falas das classes (habilidade, parry e quebra de guarda) sempre aparecem no b
 - Começa 4 s depois que o primeiro jogador entra no PvE; 8 s de pausa entre ondas.
 - Inimigos por onda: 3 + número da onda (máximo 10), +2 por jogador a mais, nunca mais de 16 vivos. Vida +14% e dano +8% por onda; +25% de vida por jogador a mais.
 - Sorteio por peso: Soldado Esqueleto desde a onda 1, Soldado com Escudo a partir da 2, Cavaleiro de Armadura Negra da 3, Gigante Sem Rosto da 4.
-- A cada 5 ondas: Senhor Demônio Flamejante com 4 acompanhantes, barra própria no HUD e golpe de impacto no chão. Abaixo de 50% da vida ele enfurece: bate 15% mais forte e 30% mais rápido.
+- A cada 5 ondas: Senhor Demônio Flamejante com 4 acompanhantes, barra própria no HUD e golpe de impacto no chão. Abaixo de 50% da vida ele enfurece: bate 15% mais forte e 30% mais rápido (e as chamas aumentam).
 - IA única para todos os inimigos (EnemyAI): no máximo 3 atacam o mesmo jogador, os outros esperam em volta; desviam de obstáculos com pathfinding e pulam quando travam.
+
+### Inimigos
+
+Cada inimigo nasce de um avatar R15 gerado no Studio (`IronboundAssets.Enemies.<EnemyId>`), com a arma de `IronboundAssets.EnemyWeapons` presa na mão. O `RigPose` converte as poses pensadas para braço caído (como no rig R6 antigo) para a pose de descanso em "A" dos avatares; o servidor usa a mesma conta para encaixar a arma.
+
+| Inimigo | Altura | Arma |
+| --- | --- | --- |
+| Soldado Esqueleto | 5,4 | espada enferrujada |
+| Soldado com Escudo | 5,5 | espada curta e escudo redondo (bloqueia golpes leves de frente quando está parado) |
+| Cavaleiro de Armadura Negra | 5,6 | espada grande |
+| Gigante Sem Rosto | 5,6 (com máscara) | clava de guerra |
+| Senhor Demônio Flamejante | 5,6 | espada flamejante, com fogo e luz na cabeça e na lâmina |
+
+Sem o avatar de um inimigo no place, ele nasce com o corpo de blocos da Fase 3.
 - Ninguém vivo no PvE por 6 s: a partida volta para a onda 1.
 
 ## Recompensas
@@ -166,7 +195,7 @@ As falas das classes (habilidade, parry e quebra de guarda) sempre aparecem no b
 - Status: classe, modo, ouro e pontos (com "+N" quando sobem), vida, postura e estamina. No PC fica embaixo no centro; no celular, no canto de cima.
 - Topo: onda e contagem no PvE, placar da rodada no PvP, e a barra do chefe.
 - Avisos curtos, faixas grandes (onda, chefe, rodada) e tela de queda com contagem.
-- Menu do Lobby: as 4 classes com atributos comparados, Entrar PvE, Entrar PvP e Como jogar (abre sozinho na primeira vez).
+- Menu do Lobby: as 4 classes com atributos comparados, Entrar PvE, Entrar PvP e Como jogar (abre sozinho na primeira vez, com um véu escuro que segura os cliques de trás).
 - No celular, os botões de combate somem enquanto um menu está aberto.
 
 ## Testes no Studio
@@ -190,4 +219,3 @@ Atributos que só funcionam no Studio (mude no painel Propriedades durante o Pla
 - Sair do PvE não tem trava: voltar ao Lobby no meio da onda funciona como fuga (e cura).
 - No PvP, só quem derrubou ganha; ajuda não rende nada. O anti-farm é simples (por par de jogadores).
 - Morrer no PvE leva ao Lobby; não há renascimento dentro da arena.
-- Os corpos dos inimigos são blocos até a Fase 4 (Blender).
