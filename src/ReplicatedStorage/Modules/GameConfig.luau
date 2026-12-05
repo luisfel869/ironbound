@@ -119,7 +119,7 @@ local CLASSES: { [string]: ClassConfig } = {
 		SkillCooldown = 7,
 		KnockbackForce = 38,
 		SkillCallout = "Pela honra e pelo aço!",
-		ParryCallout = "Lâmina desviada!",
+		ParryCallout = "Golpe aparado!", -- "Lâmina desviada!" é barrada pelo filtro de texto da voz
 		GuardBreakCallout = "Tua guarda caiu!",
 	},
 	Berserker = {
@@ -597,13 +597,46 @@ GameConfig.Skills = {
 -- Whoosh: a arma cortando o ar no golpe (o tom muda por classe em WeaponVisuals.WhooshPitch).
 GameConfig.SoundNames = { "HitLight", "HitHeavy", "Block", "Parry", "GuardBreak", "Dash", "Skill", "Death", "Whoosh" }
 
--- Vozes opcionais por classe: Voice_<Classe>_<Evento>, por exemplo Voice_Knight_Parry.
--- Sem som cadastrado (SoundId vazio), a fala aparece em texto flutuante.
+-- Falas das classes: Voice_<Classe>_<Evento>, por exemplo Voice_Knight_Parry. O texto de cada
+-- uma é o SkillCallout / ParryCallout / GuardBreakCallout da classe, e sempre aparece no balão.
+-- O som vem, nesta ordem: do áudio enviado no SoundBank (Sound com esse nome e SoundId); senão,
+-- da voz em português da própria Roblox (ClassVoice abaixo); se a Roblox recusar o pedido, só balão.
 GameConfig.VoiceEvents = { "Skill", "Parry", "GuardBreak" }
 
 function GameConfig.VoiceName(classId: string, event: string): string
 	return "Voice_" .. classId .. "_" .. event
 end
+
+function GameConfig.VoiceText(cls: ClassConfig, event: string): string
+	if event == "Skill" then
+		return cls.SkillCallout
+	elseif event == "Parry" then
+		return cls.ParryCallout
+	elseif event == "GuardBreak" then
+		return cls.GuardBreakCallout
+	end
+	return ""
+end
+
+-- Voz gerada pela Roblox (AudioTextToSpeech) no aparelho de cada jogador, guardada depois da
+-- primeira vez. A Roblox limita os pedidos por minuto (1 + 6 por jogador no servidor), então
+-- cada jogador já prepara as 3 falas da própria classe ao escolhê-la.
+GameConfig.ClassVoice = {
+	VoiceId = "1001", -- "Portuguese male" na lista de vozes da Roblox
+	Volume = 1, -- de 0 a 3
+	FullVolumeDistance = 12, -- até aqui (em studs) a fala sai com volume cheio
+	MaxDistance = 150, -- daqui para frente, muda (o servidor manda a fala até 160 studs)
+	LateLimit = 0.8, -- fala que demorou mais que isso (s) para ficar pronta é pulada
+	RequestGap = 0.3, -- intervalo entre pedidos (s): a Roblox recusa mais de 4 por segundo
+	RetryAfter = 20, -- depois de um pedido recusado, espera isso (s) para tentar de novo
+	-- Pitch em semitons (-12 a 12) e Speed (0,5 a 2) mudam o timbre de cada classe.
+	Styles = {
+		Knight = { Pitch = 0, Speed = 1 }, -- firme
+		Berserker = { Pitch = -3, Speed = 1.05 }, -- grave e afobado
+		Assassin = { Pitch = 2, Speed = 1.12 }, -- leve e rápido
+		Barbarian = { Pitch = -1.5, Speed = 0.9 }, -- rouco e pesado
+	} :: { [string]: { Pitch: number, Speed: number } },
+}
 
 function GameConfig.GetClass(classId: unknown): ClassConfig
 	if type(classId) == "string" then

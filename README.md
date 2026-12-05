@@ -24,7 +24,7 @@ Jogo de ação medieval no Roblox, em Luau `--!strict`. Os arquivos espelham o E
 
 Instâncias sem código, criadas no Studio:
 
-- `ReplicatedStorage.SoundBank`: HitLight, HitHeavy, Block, Parry, GuardBreak, Dash, Skill e Death, mais 12 vozes `Voice_<Classe>_<Skill|Parry|GuardBreak>` (todos ainda sem SoundId; sem áudio, a fala aparece em balão de texto)
+- `ReplicatedStorage.SoundBank`: HitLight, HitHeavy, Block, Parry, GuardBreak, Dash, Skill, Death e Whoosh, mais 12 vozes `Voice_<Classe>_<Skill|Parry|GuardBreak>` (as vozes ficam sem SoundId; veja "Sons e vozes"). Montado por `tools/studio/SetupSoundBank.luau`
 - `ReplicatedStorage.IronboundRemotes`: SelectClass, SelectMode, CombatAction, CombatFeedback, CombatMove e HudMessage (RemoteEvents; o HudMessage só vai do servidor para o cliente)
 - `Players.CharacterAutoLoads` desligado: todo nascimento passa pelo SpawnService
 - `ServerStorage.IronboundAssets.Weapons`: os modelos 3D das armas (Fase 4), um Model por classe (`Knight`, `Berserker`, `Assassin`, `Barbarian`). Veja "Armas 3D" abaixo.
@@ -38,7 +38,7 @@ O `default.project.json` deixa o projeto pronto para o Rojo, caso um dia você q
 1. Dados e configuração: feita
 2. Combate, vozes e armas: feita
 3. Arenas, ondas, recompensas e HUD: feita (falta só o seu playtest)
-4. Visual 3D, UI e showcase: em andamento (armas 3D, poses paradas e golpes feitos)
+4. Visual 3D, UI e showcase: em andamento (armas, inimigos, cenários, HUD, sons e vozes feitos; faltam os clipes de showcase)
 
 ## Controles
 
@@ -93,18 +93,38 @@ Tudo o que é aparência das armas fica em `GameConfig.WeaponVisuals` (ângulos 
 - `SwingWeight`: amplitude dos golpes (Berserker 1,12, Bárbaro 1,08, Cavaleiro 1, Assassino 0,9).
 - `LagFrequency` e `LagDamping`: a "mola" que faz a arma atrasar em relação ao braço e passar do ponto no fim. Frequência menor = arma mais pesada.
 - `SwingKeepsIdleGrip`: o Assassino golpeia sem largar a pegada invertida.
-- `WhooshPitch`: tom do som da arma cortando o ar (som `Whoosh` do SoundBank, ainda sem áudio).
+- `WhooshPitch`: tom do som da arma cortando o ar (som `Whoosh` do SoundBank).
 - `TrailLifetime`, `TrailTransparency`, `TrailColor`, `TrailMinSpeed`: rastro claro de aço, sem brilho, que só liga no trecho rápido do golpe.
 - `FloorMargin`: a arma para a esta altura do chão em vez de atravessá-lo.
 
 Os golpes (keyframes do ombro e do cotovelo) ficam na tabela `SWINGS` do `CombatClient`: antecipação que freia ao chegar, uma pausa curta de tensão, golpe que acelera até o impacto (perto do instante em que o servidor aplica o dano), passagem do ponto e recuperação de volta à pose da classe. Cada golpe começa na pose em que o braço está, então o combo encadeia sem saltos. Habilidades têm golpe próprio por classe, e o Assassino alterna as adagas no combo (corte 1 com a direita, corte 2 com a esquerda, o resto com as duas).
+
+### Sons e vozes
+
+Os efeitos são da Pro Sound Effects, a biblioteca que a Roblox licenciou para qualquer experiência (grátis na Creator Store). Os ids, volumes e alcances ficam em `tools/studio/SetupSoundBank.luau`; rode no modo Edit para recriar ou acertar o `SoundBank`.
+
+- Golpes, bloqueio, parry, quebra de guarda, dash e habilidade tocam direto no ouvido de quem recebeu o aviso do servidor. O mesmo som pedido duas vezes em menos de 0,05 s toca uma vez só (um golpe que pega três inimigos não soa triplicado).
+- `Whoosh` e as vozes saem do corpo de quem golpeou ou falou; `Death` sai do ponto onde o corpo caiu. Os três ficam mais baixos com a distância.
+- O cliente baixa todos os áudios do `SoundBank` ao entrar, para o primeiro som de cada tipo não atrasar.
+
+As falas das classes (habilidade, parry e quebra de guarda) sempre aparecem no balão. O som delas vem da voz em português da própria Roblox (`AudioTextToSpeech`, voz 1001), gerada no aparelho de cada jogador e guardada depois da primeira vez. Ajustes em `GameConfig.ClassVoice`:
+
+| Classe | Tom (`Pitch`) | Velocidade (`Speed`) |
+| --- | --- | --- |
+| Cavaleiro | 0 | 1 |
+| Berserker | -3 | 1,05 |
+| Assassino | +2 | 1,12 |
+| Bárbaro | -1,5 | 0,9 |
+
+- A Roblox aceita até 4 pedidos de voz por segundo de cada jogador e 1 + 6 × (jogadores no servidor) por minuto na experiência. Por isso cada jogador prepara as 3 falas da própria classe ao escolhê-la, uma a cada 0,3 s; pedido recusado tenta de novo em 20 s. Falas de outras classes são geradas na primeira vez que alguém perto as usa (se demorar mais de 0,8 s, aquela vez fica só no balão).
+- O texto passa pelo filtro da Roblox. "Lâmina desviada!" foi barrada e virou "Golpe aparado!"; as outras 11 falas passaram.
+- Para usar vozes gravadas, envie os áudios para a Roblox e ponha os ids em `VOICES` no `SetupSoundBank`: áudio enviado tem preferência sobre a voz da Roblox. O plano grátis do ElevenLabs não dá licença comercial; para usar vozes de lá num jogo publicado é preciso um plano pago.
 
 ### Limites conhecidos
 
 - Sem compensação de lag.
 - A posição vem do cliente: um exploiter consegue se teleportar. O que ele não consegue é causar dano fora do alcance, da frente e das regras do servidor.
 - O servidor não confere a distância do Dash.
-- Os SoundIds ainda estão vazios: falta colocar áudios reais.
 - A recarga da habilidade é por jogador e não zera ao trocar de classe (de propósito, para não dar para burlar).
 
 ## Dados do jogador

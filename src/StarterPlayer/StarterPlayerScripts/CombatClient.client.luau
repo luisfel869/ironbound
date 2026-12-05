@@ -14,6 +14,7 @@
 	           Q/Shift/R1 dash · E/A habilidade · L1 pular
 ]]
 
+local ContentProvider = game:GetService("ContentProvider")
 local ContextActionService = game:GetService("ContextActionService")
 local Debris = game:GetService("Debris")
 local Players = game:GetService("Players")
@@ -37,11 +38,21 @@ local moveRemote = remotes:WaitForChild("CombatMove") :: RemoteEvent
 
 ---------------------------------------------------------------- som, texto, tremor, hitstop
 
+local lastPlayedAt: { [string]: number } = {}
+
 local function playSound(name: string, parent: Instance?, speed: number?)
 	local bank = ReplicatedStorage:FindFirstChild("SoundBank")
 	local template = bank and bank:FindFirstChild(name)
 	if not template or not template:IsA("Sound") or template.SoundId == "" then
 		return
+	end
+	if not parent then
+		-- o mesmo som no mesmo instante (um golpe que pega três inimigos) toca uma vez só
+		local now = os.clock()
+		if now - (lastPlayedAt[name] or 0) < 0.05 then
+			return
+		end
+		lastPlayedAt[name] = now
 	end
 	local s = template:Clone()
 	if speed then
@@ -51,6 +62,34 @@ local function playSound(name: string, parent: Instance?, speed: number?)
 	s:Play()
 	Debris:AddItem(s, math.max(s.TimeLength, 3) + 0.5)
 end
+
+-- Som parado num ponto do mundo: fica mais baixo com a distância e continua tocando mesmo que
+-- o modelo suma (o inimigo morto é apagado antes de a queda do corpo terminar).
+local function playSoundAt(name: string, pos: Vector3)
+	local spot = Instance.new("Attachment")
+	spot.Name = "IronboundSoundSpot"
+	spot.Parent = Workspace.Terrain
+	spot.WorldPosition = pos
+	playSound(name, spot)
+	Debris:AddItem(spot, 4)
+end
+
+-- Baixa os áudios do SoundBank logo na entrada; sem isso o primeiro som de cada tipo sai atrasado.
+task.spawn(function()
+	local bank = ReplicatedStorage:WaitForChild("SoundBank", 10)
+	if not bank then
+		return
+	end
+	local sounds: { Instance } = {}
+	for _, s in bank:GetChildren() do
+		if s:IsA("Sound") and s.SoundId ~= "" then
+			table.insert(sounds, s)
+		end
+	end
+	pcall(function()
+		ContentProvider:PreloadAsync(sounds)
+	end)
+end)
 
 local function floatingText(pos: Vector3, text: string, color: Color3)
 	if text == "" then
@@ -1191,6 +1230,141 @@ local COLORS = {
 	Skill = Color3.fromRGB(185, 130, 255),
 }
 
+---------------------------------------------------------------- falas das classes
+
+-- Sem áudio enviado no SoundBank, a fala sai pela voz em português da Roblox
+-- (AudioTextToSpeech), gerada aqui no aparelho e guardada para as próximas vezes.
+local VOICE = GameConfig.ClassVoice
+local voiceOutput: AudioDeviceOutput? = nil
+local voiceLines: { [string]: AudioTextToSpeech } = {}
+local voiceLoading: { [string]: boolean } = {}
+local voiceRetryAt: { [string]: number } = {}
+local nextVoiceRequestAt = 0
+
+local function hasUploadedSound(name: string): boolean
+	local bank = ReplicatedStorage:FindFirstChild("SoundBank")
+	local template = bank and bank:FindFirstChild(name)
+	return template ~= nil and template:IsA("Sound") and template.SoundId ~= ""
+end
+
+local function getVoiceOutput(): AudioDeviceOutput
+	local current = voiceOutput
+	if current and current.Parent then
+		return current
+	end
+	local out = Instance.new("AudioDeviceOutput")
+	out.Name = "IronboundVoiceOutput"
+	out.Parent = SoundService
+	voiceOutput = out
+	return out
+end
+
+-- Devolve a fala pronta para tocar, ou nil se ainda não deu (está carregando, a Roblox recusou
+-- o pedido há pouco, ou o nome não é de uma classe). Espera a geração: chame dentro de task.spawn.
+local function loadVoiceLine(voiceName: string, text: string): AudioTextToSpeech?
+	local line = voiceLines[voiceName]
+	if line and line.IsLoaded and line.Text == text then
+		return line
+	end
+	if voiceLoading[voiceName] or os.clock() < (voiceRetryAt[voiceName] or 0) or text == "" then
+		return nil
+	end
+	local classId = string.match(voiceName, "^Voice_(%a+)_")
+	local style = if classId then VOICE.Styles[classId] else nil
+	if not style then
+		return nil
+	end
+	if not line then
+		local created = Instance.new("AudioTextToSpeech")
+		created.Name = voiceName
+		created.AutoLocalize = false -- fala sempre em português, como o balão
+		created.Parent = SoundService
+		local wire = Instance.new("Wire")
+		wire.SourceInstance = created
+		wire.TargetInstance = getVoiceOutput()
+		wire.Parent = created
+		voiceLines[voiceName] = created
+		line = created
+	end
+	local speech = line :: AudioTextToSpeech
+	speech.Text = text
+	speech.VoiceId = VOICE.VoiceId
+	speech.Pitch = style.Pitch
+	speech.Speed = style.Speed
+	voiceLoading[voiceName] = true
+	-- um pedido por vez na fila, com RequestGap entre eles
+	local slot = math.max(os.clock(), nextVoiceRequestAt)
+	nextVoiceRequestAt = slot + VOICE.RequestGap
+	if slot > os.clock() then
+		task.wait(slot - os.clock())
+	end
+	local ok, status = pcall(function()
+		return speech:LoadAsync()
+	end)
+	voiceLoading[voiceName] = false
+	if ok and status == Enum.AssetFetchStatus.Success then
+		return speech
+	end
+	voiceRetryAt[voiceName] = os.clock() + VOICE.RetryAfter
+	return nil
+end
+
+-- Toca a fala mais baixa quanto mais longe da câmera estiver quem falou.
+local function speak(voiceName: string, text: string, from: Vector3)
+	local askedAt = os.clock()
+	task.spawn(function()
+		local line = loadVoiceLine(voiceName, text)
+		if not line or os.clock() - askedAt > VOICE.LateLimit then
+			return
+		end
+		local camera = Workspace.CurrentCamera
+		local distance = if camera then (camera.CFrame.Position - from).Magnitude else 0
+		local fade = 1
+			- math.clamp((distance - VOICE.FullVolumeDistance) / (VOICE.MaxDistance - VOICE.FullVolumeDistance), 0, 1)
+		if fade <= 0 then
+			return
+		end
+		line.Volume = VOICE.Volume * fade
+		line.TimePosition = 0
+		line:Play()
+	end)
+end
+
+-- Prepara as 3 falas da classe escolhida antes da primeira luta. Pedido recusado tenta de novo
+-- depois de RetryAfter (até 3 rodadas); trocar de classe no meio cancela o resto.
+local preloadToken = 0
+
+local function preloadOwnVoices()
+	local classId = player:GetAttribute("SelectedClass")
+	if type(classId) ~= "string" then
+		return
+	end
+	preloadToken += 1
+	local token = preloadToken
+	local cls = GameConfig.GetClass(classId)
+	task.spawn(function()
+		for _ = 1, 3 do
+			local missing = false
+			for _, event in GameConfig.VoiceEvents do
+				if token ~= preloadToken then
+					return
+				end
+				local name = GameConfig.VoiceName(cls.Id, event)
+				if not hasUploadedSound(name) and not loadVoiceLine(name, GameConfig.VoiceText(cls, event)) then
+					missing = true
+				end
+			end
+			if not missing then
+				return
+			end
+			task.wait(VOICE.RetryAfter)
+		end
+	end)
+end
+
+player:GetAttributeChangedSignal("SelectedClass"):Connect(preloadOwnVoices)
+task.defer(preloadOwnVoices)
+
 local function say(model: Model, text: string, soundName: string?)
 	local head = model:FindFirstChild("Head")
 	if not head or not head:IsA("BasePart") then
@@ -1218,7 +1392,11 @@ local function say(model: Model, text: string, soundName: string?)
 	label.Parent = gui
 	Debris:AddItem(gui, 1.6)
 	if soundName then
-		playSound(soundName, head)
+		if hasUploadedSound(soundName) then
+			playSound(soundName, head)
+		else
+			speak(soundName, text, head.Position)
+		end
 	end
 end
 
@@ -1302,6 +1480,6 @@ feedbackRemote.OnClientEvent:Connect(function(kind: unknown, pos: unknown, amoun
 		addShake(FB.Shake.Slam)
 		shockwave(position, value)
 	elseif kind == "Death" then
-		playSound("Death")
+		playSoundAt("Death", position)
 	end
 end)
