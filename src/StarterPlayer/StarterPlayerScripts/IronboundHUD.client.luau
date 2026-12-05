@@ -634,10 +634,19 @@ local TIPS = "Defender só segura golpes de frente e enche a sua postura; postur
 	.. "Parry Perfeito: comece a defender logo antes do golpe acertar e o atacante fica atordoado. "
 	.. "O dash dá um instante de invencibilidade."
 
-type TutorialRefs = { Group: CanvasGroup, Scale: UIScale, Ok: TextButton }
+type TutorialRefs = { Group: CanvasGroup, Scale: UIScale, Ok: TextButton, Scrim: Frame }
+
+local SCRIM_DARK = 0.45 -- transparência do véu escuro atrás do "Como jogar"
 
 local function buildTutorial(): TutorialRefs
-	local group, body, scale = modal("Tutorial", UDim2.fromOffset(660, 356), 6)
+	-- Véu escuro atrás da janela: apaga o menu do Lobby (que fica embaixo) e segura os cliques,
+	-- para o X e os cartões do menu não ficarem ativos com o tutorial aberto.
+	-- (passa das bordas da tela para cobrir também a faixa da barra do topo do Roblox)
+	local scrim = frame(root, "TutorialScrim", UDim2.new(1, 200, 1, 400), UDim2.fromOffset(-100, -200), THEME.Dark, 1)
+	scrim.ZIndex = 6
+	scrim.Active = true
+	scrim.Visible = false
+	local group, body, scale = modal("Tutorial", UDim2.fromOffset(660, 356), 7)
 	centered(label(body, "Title", "COMO JOGAR", THEME.TitleFont, 28, THEME.Title, UDim2.new(1, 0, 0, 32), UDim2.fromOffset(0, 10)))
 	local columns = frame(body, "Columns", UDim2.new(1, -24, 0, 140), UDim2.fromOffset(12, 50), THEME.Panel, 1)
 	list(columns, Enum.FillDirection.Horizontal, 10)
@@ -657,7 +666,7 @@ local function buildTutorial(): TutorialRefs
 	local ok = button(body, "Entendi", "Entendi", UDim2.fromOffset(160, 42), THEME.Border, THEME.Dark)
 	ok.AnchorPoint = Vector2.new(0.5, 0)
 	ok.Position = UDim2.new(0.5, 0, 0, 290)
-	return { Group = group, Scale = scale, Ok = ok }
+	return { Group = group, Scale = scale, Ok = ok, Scrim = scrim }
 end
 
 local tutorial = buildTutorial()
@@ -858,11 +867,19 @@ local function setTutorialVisible(visible: boolean)
 	current.tutorialShown = visible
 	if visible then
 		current.tutorialSeen = true
+		tutorial.Scrim.Visible = true
+		tween(tutorial.Scrim, FAST, { BackgroundTransparency = SCRIM_DARK })
 		openModal(tutorial.Group, tutorial.Scale)
 		if usingGamepad() then
 			GuiService.SelectedObject = tutorial.Ok
 		end
 	else
+		local fade = tween(tutorial.Scrim, FAST, { BackgroundTransparency = 1 })
+		fade.Completed:Once(function(playback: Enum.PlaybackState)
+			if playback == Enum.PlaybackState.Completed and not current.tutorialShown then
+				tutorial.Scrim.Visible = false
+			end
+		end)
 		closeModal(tutorial.Group, function()
 			return not current.tutorialShown
 		end)

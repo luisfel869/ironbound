@@ -695,6 +695,8 @@ local function buildPvE()
 	end
 	spawns.Parent = folder
 
+	-- No lado sul, as tochas ladeiam os pontos de nascimento: uma bem atrás deles ficaria entre a
+	-- câmera e o jogador.
 	local half = A.Size * 0.5 - 4
 	torches(folder, center, {
 		Vector2.new(-half, -half),
@@ -702,7 +704,8 @@ local function buildPvE()
 		Vector2.new(-half, half),
 		Vector2.new(half, half),
 		Vector2.new(0, -half),
-		Vector2.new(0, half),
+		Vector2.new(-16, half),
+		Vector2.new(16, half),
 		Vector2.new(-half, 0),
 		Vector2.new(half, 0),
 	})
@@ -762,14 +765,16 @@ local function buildPvP()
 		)
 	end
 
-	-- Fase 4: um portão de ferro no meio de cada muro (encostado, sem colisão) e barris nos cantos.
+	-- Fase 4: um portão de ferro em cada muro (encostado, sem colisão) e barris nos cantos.
+	-- Os portões ficam entre o nascimento do meio e o do canto: atrás de um nascimento, a câmera
+	-- do jogador que acabou de nascer ficaria dentro da grade.
 	-- `yaw` deixa o +Z do portão apontando para o centro da arena.
 	local inner = A.Size * 0.5
 	local gates = {
-		{ x = 0, z = -inner, yaw = 0 },
-		{ x = 0, z = inner, yaw = math.pi },
-		{ x = -inner, z = 0, yaw = math.pi * 0.5 },
-		{ x = inner, z = 0, yaw = -math.pi * 0.5 },
+		{ x = -30, z = -inner, yaw = 0 },
+		{ x = 30, z = inner, yaw = math.pi },
+		{ x = -inner, z = 30, yaw = math.pi * 0.5 },
+		{ x = inner, z = -30, yaw = -math.pi * 0.5 },
 	}
 	for _, g in gates do
 		-- base na face de dentro do muro, recuada para dentro metade da espessura do portão
